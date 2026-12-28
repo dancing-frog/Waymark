@@ -1,0 +1,158 @@
+"use client";
+import { useState } from "react";
+import { Clock3, Play, FastForward, Pause } from "lucide-react";
+import { useWorkspace } from "./context";
+import { Button } from "./ui/button";
+import { Panel, Table, Action } from "./ui/common";
+import type { Campaign } from "@/lib/model";
+
+export function Clock() {
+  const { db, when, save } = useWorkspace(),
+    [hours, setHours] = useState(24);
+  const pendingCount = db.jobs.filter((j) => j.status === "Pending").length;
+  const failedCount = db.jobs.filter((j) => j.status === "Failed").length;
+
+  return (
+    <Panel
+      className="clock-panel"
+      title={
+        <span className="row">
+          <Clock3 className="text-[#c2412d]" />
+          <span className="mono text-[15px] font-semibold">
+            Virtual time · {when(db.now, true)}
+          </span>
+        </span>
+      }
+      extra={
+        <span className={pendingCount ? "badge" : "badge badge-neutral"}>
+          {pendingCount} pending
+        </span>
+      }
+    >
+      <div className="row">
+        <Button
+          disabled={db.paused}
+          onClick={() => save("simulate", {}, "Due batch processed")}
+        >
+          <Play />
+          Run due jobs
+        </Button>
+        <input
+          className="w-20 mono"
+          type="number"
+          min={1}
+          aria-label="Hours"
+          value={hours}
+          onChange={(e) => setHours(+e.target.value)}
+        />
+        <Button
+          disabled={db.paused || hours <= 0}
+          variant="outline"
+          onClick={() => save("simulate", { hours }, "Clock advanced")}
+        >
+          <FastForward />
+          Advance {hours}h
+        </Button>
+        <Button
+          variant="outline"
+          onClick={() => save("simulate", { paused: !db.paused })}
+        >
+          <Pause />
+          {db.paused ? "Resume" : "Pause"} simulation
+        </Button>
+      </div>
+      <details className="mt-4 pt-3 border-t border-[#ebe3d6]">
+        <summary>
+          Job history · {failedCount} failed
+        </summary>
+        <div className="mt-3">
+          <Table
+            items={[...db.jobs].reverse()}
+            columns={{
+              Due: (j) => when(j.due, true),
+              Status: (j) => j.status,
+              Attempts: (j) => j.attempts,
+              Error: (j) => j.error || "—",
+              Job: (j) => j.key,
+            }}
+          />
+        </div>
+      </details>
+    </Panel>
+  );
+}
+
+export function Execution({ c }: { c: Campaign }) {
+  const { db, when, save, people, cash } = useWorkspace(),
+    rows = db.recipients.filter((r) => r.campaign === c.id),
+    events = db.events.filter((e) => e.campaign === c.id),
+    names = new Map(people.map((p) => [p.id, p.name]));
+
+  return (
+    <>
+      <div className="row">
+        {Object.entries({
+          Paused: "Pause",
+          Running: "Resume",
+          Cancelled: "Cancel",
+          Archived: "Archive",
+        })
+          .filter(([status]) =>
+            status === "Paused"
+              ? ["Running", "Scheduled"].includes(c.status)
+              : status === "Running"
+                ? c.status === "Paused"
+                : status === "Cancelled"
+                  ? ["Running", "Scheduled", "Paused"].includes(c.status)
+                  : ["Completed", "Cancelled"].includes(c.status),
+          )
+          .map(([status, label]) => (
+            <Button
+              key={status}
+              variant={status === "Cancelled" ? "danger" : "outline"}
+              onClick={() =>
+                confirm(label + " campaign?") &&
+                save("transition", { campaign: c.id, status })
+              }
+            >
+              {label}
+            </Button>
+          ))}
+        {c.experiment && (
+          <Action to={"/dashboard/experiments/" + c.id}>
+            Experiment results
+          </Action>
+        )}
+      </div>
+      <Clock />
+      <Panel title="Simulated recipients">
+        <Table
+          items={rows}
+          search={(r) => names.get(r.customer) ?? ""}
+          columns={{
+            Customer: (r) => names.get(r.customer),
+            Arm: (r) => r.arm,
+            Outcome: (r) =>
+              r.reason ||
+              (r.arm === "Control"
+                ? "Holdout"
+                : events.findLast((e) => e.customer === r.customer)?.kind),
+            Cost: (r) => cash(r.cost),
+            Message: (r) => r.message,
+          }}
+        />
+      </Panel>
+      <Panel title="Event timeline">
+        <Table
+          items={[...events].reverse()}
+          columns={{
+            Time: (e) => when(e.at, true),
+            Customer: (e) => names.get(e.customer),
+            Event: (e) => e.kind,
+            "Interaction ID": (e) => e.id,
+          }}
+        />
+      </Panel>
+    </>
+  );
+}

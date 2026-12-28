@@ -1,0 +1,20 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1798143974689,
+      "tag": "0000_silky_domino",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798169762883,
+      "tag": "0001_reporting_keys",
+      "breakpoints": true
+    }
+  ]
+}

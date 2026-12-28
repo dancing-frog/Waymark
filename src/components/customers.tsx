@@ -1,0 +1,330 @@
+"use client";
+import { matches } from "@/lib/segments";
+import Link from "next/link";
+import { useState } from "react";
+import { categories, strategies, type Profile } from "@/lib/customers";
+import { channels, find } from "@/lib/model";
+import { Panel, Select, Table, Action } from "./ui/common";
+import { Button } from "./ui/button";
+import { useWorkspace } from "./context";
+
+function customerStatusBadge(c: Profile) {
+  if (c.suppressed)
+    return <span className="badge badge-danger">Suppressed</span>;
+  if (c.consent.length)
+    return <span className="badge badge-olive">Subscribed</span>;
+  return <span className="badge badge-ochre">Opted out</span>;
+}
+
+export function Customers({ id }: { id?: string }) {
+  const { people, cash, when, db } = useWorkspace(),
+    [stage, setStage] = useState("All customers"),
+    [channel, setChannel] = useState("Any consent"),
+    [sort, setSort] = useState("Recent activity");
+
+  if (id) {
+    const customer = people.find((p) => p.id === id);
+    return customer ? <Customer c={customer} /> : <p>Customer not found</p>;
+  }
+
+  const rows = people
+    .filter(
+      (c) =>
+        (stage === "All customers" || c.stage === stage) &&
+        (channel === "Any consent" ||
+          (channel === "No consent"
+            ? !c.consent.length
+            : c.consent.some((x) => x === channel))),
+    )
+    .sort((a, b) =>
+      sort === "Recent activity"
+        ? b.active - a.active
+        : sort === "Highest spend"
+          ? b.spend - a.spend
+          : b.count - a.count,
+    );
+
+  return (
+    <>
+      <div>
+        <h1>Customers</h1>
+        <p className="text-xs mt-1">
+          Directory of fictional profiles, channel permissions, and RFM cohorts
+        </p>
+      </div>
+      <Panel
+        title={`${rows.length.toLocaleString()} customers`}
+        extra={
+          <div className="row">
+            <Select
+              label="Lifecycle"
+              options={["All customers", ...categories]}
+              value={stage}
+              onChange={setStage}
+            />
+            <Select
+              label="Channel"
+              options={["Any consent", ...channels, "No consent"]}
+              value={channel}
+              onChange={setChannel}
+            />
+            <Select
+              label="Sort by"
+              options={["Recent activity", "Highest spend", "Most purchases"]}
+              value={sort}
+              onChange={setSort}
+            />
+          </div>
+        }
+      >
+        <Table
+          items={rows}
+          search={(c) =>
+            [c.name, c.city, c.email, c.phone, ...c.tags].join(" ")
+          }
+          columns={{
+            Customer: (c) => (
+              <Link className="link" href={"/dashboard/customers/" + c.id}>
+                {c.name}
+                <p className="text-xs font-normal">{c.email}</p>
+              </Link>
+            ),
+            Status: (c) => customerStatusBadge(c),
+            Lifecycle: (c) => c.stage,
+            Orders: (c) => c.count,
+            Lifetime: (c) => cash(c.spend),
+            "Last active": (c) => when(c.active),
+            Language: (c) => c.language,
+            Consent: (c) => c.consent.join(", ") || "—",
+            Tags: (c) => c.tags.join(", ") || "—",
+          }}
+        />
+      </Panel>
+      <Panel title="RFM analysis">
+        <p
+          className="mb-4 text-xs"
+          title={`Gain a recency point for each cutoff met or beaten in days: ${db.settings.thresholds[0].join(", ")}. Gain frequency and monetary points for reaching ${db.settings.thresholds[1].join(", ")} purchases and ${db.settings.thresholds[2].join(", ")} ${db.settings.currency} respectively.`}
+        >
+          Recency in days, purchase frequency and net spend over{" "}
+          {db.settings.rfm} days. Scores range from 1 to 5. Movement compares
+          membership with 30 days ago.
+        </p>
+        <Table
+          items={categories.map((name, i) => ({
+            name,
+            i,
+            list: people.filter((c) => c.stage === name),
+          }))}
+          columns={{
+            Stage: (r) => (
+              <span
+                className="underline decoration-dotted underline-offset-4"
+                title={
+                  [
+                    "R, F and M are all at least 4.",
+                    "R ≥ 3 and F ≥ 4, outside Champions.",
+                    "R ≥ 3 and F = 3.",
+                    "R = 5 and F ≤ 2.",
+                    "R is 3 or 4 and F ≤ 2.",
+                    "R = 2 and F ≥ 3.",
+                    "R = 2 and F ≤ 2.",
+                    "R = 1 with a previous purchase.",
+                    "No completed orders.",
+                  ][r.i]
+                }
+              >
+                {r.name}
+              </span>
+            ),
+            Customers: (r) => r.list.length,
+            Movement: (r) =>
+              r.list.length - people.filter((c) => c.prior === r.name).length,
+            Revenue: (r) => cash(r.list.reduce((v, c) => v + c.monetary, 0)),
+            AOV: (r) =>
+              cash(
+                r.list.reduce((v, c) => v + c.monetary, 0) /
+                  (r.list.reduce((v, c) => v + c.frequency, 0) || 1),
+              ),
+            Frequency: (r) =>
+              (
+                r.list.reduce((v, c) => v + c.frequency, 0) /
+                (r.list.length || 1)
+              ).toFixed(2),
+            Strategy: (r) => strategies[r.i],
+            Action: (r) => (
+              <Link
+                href={
+                  "/dashboard/campaigns/new?stage=" + encodeURIComponent(r.name)
+                }
+                className="link"
+              >
+                Create campaign
+              </Link>
+            ),
+          }}
+        />
+      </Panel>
+    </>
+  );
+}
+
+function Customer({ c }: { c: Profile }) {
+  const { db, when, cash, save } = useWorkspace();
+  const updateCustomer = (fields: object) =>
+    save("customer", { id: c.id, ...fields }, "Preferences updated");
+
+  return (
+    <>
+      <div className="row between">
+        <div>
+          <Action to="/dashboard/customers" secondary>
+            All customers
+          </Action>
+          <h1 className="mt-4">{c.name}</h1>
+          <p className="mono text-xs mt-1">
+            {c.email} · {c.phone} · {c.city}
+          </p>
+        </div>
+        {customerStatusBadge(c)}
+      </div>
+
+      <div className="metric-grid">
+        <div className="metric-cell">
+          <span>Lifetime net spend</span>
+          <b>{cash(c.spend)}</b>
+        </div>
+        <div className="metric-cell">
+          <span>Completed orders</span>
+          <b>{c.count}</b>
+        </div>
+        <div className="metric-cell">
+          <span>Average order value</span>
+          <b>{cash(c.avg)}</b>
+        </div>
+        <div className="metric-cell">
+          <span>RFM score</span>
+          <b>{c.score}</b>
+        </div>
+      </div>
+
+      <div className="cols">
+        <Panel title={c.stage}>
+          <div className="stack">
+            <p className="text-sm">
+              First purchase: <b>{when(c.first)}</b> · Last:{" "}
+              <b>{when(c.last)}</b>
+              <br />
+              Window activity: <b className="mono">{c.frequency}</b> orders in{" "}
+              {db.settings.rfm} days
+              <br />
+              Tags: {c.tags.join(", ") || "None"}
+            </p>
+            <Select
+              label="Preferred language"
+              options={["English", "Hindi", "Hinglish"]}
+              value={c.language}
+              onChange={(language) => updateCustomer({ language })}
+            />
+          </div>
+        </Panel>
+        <Panel title="Marketing preferences">
+          <div className="stack">
+            {channels.map((channel) => {
+              const optedIn = c.consent.includes(channel);
+              return (
+                <div
+                  className="row between surface-warm px-3.5 py-2.5"
+                  key={channel}
+                >
+                  <div className="row">
+                    <b>{channel}</b>
+                    <span
+                      className={
+                        optedIn ? "badge badge-olive" : "badge badge-neutral"
+                      }
+                    >
+                      {optedIn ? "Allowed" : "Declined"}
+                    </span>
+                  </div>
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      updateCustomer({ channel, allowed: !optedIn })
+                    }
+                  >
+                    {optedIn ? "Opt out" : "Opt in"} · {channel}
+                  </Button>
+                </div>
+              );
+            })}
+            <Button
+              variant="danger"
+              onClick={() => updateCustomer({ suppressed: !c.suppressed })}
+            >
+              {c.suppressed ? "Remove suppression" : "Suppress all channels"}
+            </Button>
+          </div>
+        </Panel>
+      </div>
+
+      <Panel title="Segments">
+        <div className="row">
+          {db.segments
+            .filter((s) => matches(c, s.rule, db))
+            .map((s) => (
+              <span key={s.id} className="badge badge-neutral">
+                {s.name}
+              </span>
+            ))}
+          {!db.segments.some((s) => matches(c, s.rule, db)) && (
+            <p>No memberships</p>
+          )}
+        </div>
+      </Panel>
+
+      <Panel title="Order history">
+        <Table
+          items={c.orders}
+          columns={{
+            Date: (o) => when(o.at),
+            Product: (o) => find(db.products, o.product).name,
+            Status: (o) =>
+              o.cancelled ? "Cancelled" : o.refund ? "Refunded" : "Completed",
+            Gross: (o) => cash(o.gross),
+            Discount: (o) => cash(o.discount),
+            Refund: (o) => cash(o.refund),
+          }}
+        />
+      </Panel>
+
+      <Panel title="Abandoned carts">
+        <p className="text-sm">
+          {c.cart
+            ? `${when(c.cart.at)} · ${c.product?.name} · ${cash(c.cart.gross)} · ${c.open ? "Open" : "Purchased since"}`
+            : "No carts"}
+        </p>
+      </Panel>
+
+      <Panel title="Activity & consent history">
+        <Table
+          items={[
+            ...c.history.map((h) => ({
+              at: h.at,
+              event: `${h.channel} · ${h.allowed ? "Granted" : "Declined"} · ${h.source}`,
+            })),
+            ...c.events.map((e) => ({
+              at: e.at,
+              event: `${db.campaigns.find((x) => x.id === e.campaign)?.name ?? "Journey"} · ${e.kind}`,
+            })),
+            ...c.orders.map((o) => ({
+              at: o.at,
+              event: "Order · " + cash(o.gross),
+            })),
+            { at: c.joined, event: "Registered" },
+          ].sort((a, b) => b.at - a.at)}
+          columns={{ Time: (t) => when(t.at, true), Event: (t) => t.event }}
+        />
+      </Panel>
+    </>
+  );
+}

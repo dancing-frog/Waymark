@@ -1,0 +1,291 @@
+"use client";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { channels, type Settings as Options } from "@/lib/model";
+import { tones, languages } from "@/lib/templates";
+import { authClient } from "@/lib/auth-client";
+import { useWorkspace } from "./context";
+import { Panel, Action, Select } from "./ui/common";
+import { Button } from "./ui/button";
+import { Clock } from "./clock";
+
+export function Settings() {
+  const router = useRouter();
+  const { db, role, save, demo, groq, api, notify } = useWorkspace(),
+    [s, setSettings] = useState(db.settings),
+    [memberships, setMemberships] = useState<
+      { workspace: string; name: string }[]
+    >([]);
+
+  useEffect(() => {
+    if (!demo)
+      api("memberships")
+        .then((x) => setMemberships(x as typeof memberships))
+        .catch(() => notify("Cannot load memberships"));
+  }, [demo, api, notify]);
+
+  function field(k: keyof Options, label: string, options?: readonly string[]) {
+    const v = s[k];
+    return options ? (
+      <Select
+        label={label}
+        value={String(v)}
+        options={options}
+        onChange={(x) => setSettings({ ...s, [k]: x })}
+      />
+    ) : (
+      <label>
+        {label}
+        <input
+          value={String(v)}
+          type={typeof v === "number" ? "number" : "text"}
+          onChange={(e) =>
+            setSettings({
+              ...s,
+              [k]:
+                typeof v === "number" ? Number(e.target.value) : e.target.value,
+            })
+          }
+        />
+      </label>
+    );
+  }
+
+  return (
+    <>
+      <div className="row between">
+        <div>
+          <h1>Settings</h1>
+          <p className="text-xs mt-1">
+            Configure brand identity, delivery guardrails, and economic model
+            assumptions
+          </p>
+        </div>
+        <span className="badge mono">{role}</span>
+      </div>
+
+      <Panel title="Workspace & providers">
+        <div className="stack">
+          <div className="row">
+            <span className="badge badge-neutral">
+              {demo ? "Demo · IndexedDB" : "Neon PostgreSQL · Neon Auth"}
+            </span>
+            <span className="badge badge-neutral">
+              {groq ? "Groq configured" : "Mock AI"}
+            </span>
+            <span className="badge">Simulated messaging only</span>
+          </div>
+          {demo ? (
+            <div>
+              <Action secondary to="/login">
+                Sign in
+              </Action>
+            </div>
+          ) : (
+            <div className="row">
+              <select
+                aria-label="Switch workspace"
+                value={db.workspace}
+                onChange={(e) => {
+                  sessionStorage.setItem("workspace", e.target.value);
+                  location.reload();
+                }}
+              >
+                {memberships.map((x) => (
+                  <option value={x.workspace} key={x.workspace}>
+                    {x.name}
+                  </option>
+                ))}
+              </select>
+              <Button
+                variant="outline"
+                onClick={async () => {
+                  try {
+                    const result = await authClient.signOut();
+                    if (result.error) throw result.error;
+                  } catch {
+                    notify("Sign out failed. Please retry.");
+                    return;
+                  }
+                  sessionStorage.removeItem("workspace");
+                  router.push("/login");
+                }}
+              >
+                Sign out
+              </Button>
+            </div>
+          )}
+        </div>
+      </Panel>
+
+      <Panel title="Brand">
+        <div className="cols">
+          {field("name", "Workspace name")}
+          {field("brand", "Brand identity")}
+          {field("currency", "Display currency (no conversion)", [
+            "INR",
+            "USD",
+            "EUR",
+            "GBP",
+          ])}
+          {field("zone", "Timezone", [
+            ...new Set([s.zone, "UTC", ...Intl.supportedValuesOf("timeZone")]),
+          ])}
+          {field("language", "Language", languages)}
+          {field("tone", "Tone", tones)}
+        </div>
+      </Panel>
+
+      <Panel title="Campaign policy">
+        <div className="cols">
+          {field("discount", "Maximum discount (%)")}
+          {field("cap", "Seven-day frequency cap")}
+          {field("quiet", "Quiet hours from (0–23)")}
+          {field("wake", "Until (0–23)")}
+          {field("control", "Default holdout (%)")}
+          {field("window", "Click attribution window (days)")}
+          {field("model", "Attribution model", ["Last click", "First click"])}
+          {field("fatigue", "Unopened message threshold")}
+        </div>
+        <label className="row mt-4 surface-warm p-3.5">
+          <input
+            type="checkbox"
+            checked={s.approval}
+            onChange={() => setSettings({ ...s, approval: !s.approval })}
+          />
+          Require owner or administrator approval
+        </label>
+        <div className="row mt-4">
+          <span className="text-xs font-semibold text-[#665e55]">
+            Allowed with consent:
+          </span>
+          {channels.map((ch) => (
+            <label className="row" key={ch}>
+              <input
+                type="checkbox"
+                checked={s.allow.includes(ch)}
+                onChange={(e) =>
+                  setSettings({
+                    ...s,
+                    allow: e.target.checked
+                      ? [...s.allow, ch]
+                      : s.allow.filter((x) => x !== ch),
+                  })
+                }
+              />
+              {ch}
+            </label>
+          ))}
+        </div>
+      </Panel>
+
+      <Panel title="Simulation assumptions">
+        <p className="mb-4 text-xs">
+          All costs and purchase values are in minor units. These are fictional
+          assumptions, not provider prices.
+        </p>
+        <div className="cols">
+          {channels.map((ch) => (
+            <label key={ch}>
+              {ch} per send
+              <input
+                type="number"
+                value={s.cost[ch]}
+                onChange={(e) =>
+                  setSettings({
+                    ...s,
+                    cost: { ...s.cost, [ch]: +e.target.value },
+                  })
+                }
+              />
+            </label>
+          ))}
+          {field("ai", "Estimated AI cost per campaign")}
+          {field("cogs", "Cost of goods (% of net)")}
+          {field("average", "Average purchase value")}
+          {field("delivery", "Delivery probability (%)")}
+          {field("read", "Read if delivered (%)")}
+          {field("click", "Click if read (%)")}
+          {field("purchase", "Purchase if clicked (%)")}
+          {field("unsubscribe", "Unsubscribe if read (%)")}
+          {field("baseline", "Baseline purchase probability (%)")}
+          {field("effect", "Treatment effect (percentage points)")}
+        </div>
+      </Panel>
+
+      <Panel title="RFM scoring">
+        <div className="stack">
+          {field("rfm", "Analysis window (days)")}
+          {s.thresholds.map((t, i) => (
+            <div key={i} className="surface-warm p-3.5">
+              <span className="text-xs font-semibold text-[#524b44]">
+                {
+                  [
+                    "Recency (days)",
+                    "Frequency (orders)",
+                    "Monetary (major units)",
+                  ][i]
+                }
+              </span>
+              <div className="row mt-2">
+                {t.map((v, j) => (
+                  <input
+                    type="number"
+                    key={j}
+                    className="w-24 mono"
+                    aria-label={`Threshold ${i + 1}.${j + 1}`}
+                    value={v}
+                    onChange={(e) => {
+                      const thresholds = structuredClone(s.thresholds);
+                      thresholds[i][j] = +e.target.value;
+                      setSettings({ ...s, thresholds });
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </Panel>
+
+      <div>
+        <Button
+          disabled={!["OWNER", "ADMIN"].includes(role)}
+          onClick={() => save("settings", s, "Settings saved")}
+        >
+          Save settings
+        </Button>
+      </div>
+
+      <Clock />
+
+      {demo && (
+        <Panel
+          title="Danger zone"
+          className="border-[#f2c8c3] bg-[#fffaf9]"
+        >
+          <div className="row between">
+            <p className="text-xs">
+              Restore the seeded Loom & Kiln fixtures and discard all local
+              IndexedDB changes.
+            </p>
+            <Button
+              variant="danger"
+              onClick={async () => {
+                if (
+                  confirm(
+                    "Reset this demo workspace? All local changes will be lost.",
+                  ) &&
+                  (await save("reset"))
+                )
+                  router.push("/demo");
+              }}
+            >
+              Reset demo workspace
+            </Button>
+          </div>
+        </Panel>
+      )}
+    </>
+  );
+}
