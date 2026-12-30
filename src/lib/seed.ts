@@ -360,5 +360,31 @@ export function seed(seed = 42): Store {
       db.events.push({ ...last, at: h.at, kind: "Unsubscribed", id: id() });
   }
   db.workflows = presets(db, id);
+  db.inventoryEvents = [];
+  for (let j = 0; j < db.products.length; j++) {
+    const prod = db.products[j];
+    if (j % 10 === 0) {
+      prod.stock = 0;
+      db.inventoryEvents.push({
+        id: id(),
+        product: prod.id,
+        kind: "Stockout",
+        stock: 0,
+        at: now - (2 + (j % 5)) * day,
+      });
+    } else if (j % 10 === 1) {
+      prod.stock = 18;
+      prod.restockedAt = now - (1 + (j % 3)) * day;
+      db.inventoryEvents.push({
+        id: id(),
+        product: prod.id,
+        kind: "Restock",
+        stock: 18,
+        at: prod.restockedAt,
+      });
+    } else {
+      prod.stock = 10 + (j % 25);
+    }
+  }
   return db;
 }

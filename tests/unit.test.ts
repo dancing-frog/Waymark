@@ -5,12 +5,21 @@ import { profiles, preference } from "../src/lib/customers";
 import { matches, exclusion, quiet, audience, deleteSegment, saveSegment } from "../src/lib/segments";
 import { type Rule, day, hour, uid, draft, net, money } from "../src/lib/model";
 import { assign, launch, processDue, transition } from "../src/lib/execution";
-import { experiment, planPower, ratio, srmCheck, wilson } from "../src/lib/experiments";
-import { attribute, report } from "../src/lib/analytics";
+import { experiment, planPower, ratio, sequentialCheck, srmCheck, wilson } from "../src/lib/experiments";
+import { attribute, attributeShares, report } from "../src/lib/analytics";
 import { membership, permitted } from "../src/lib/permissions";
 import { propose } from "../src/lib/copilot";
 import { render, validBody, deleteDraft, deleteTemplate, saveDraft } from "../src/lib/templates";
-import { check, enroll, saveJourney, deleteJourney } from "../src/lib/journeys";
+import {
+  check,
+  enroll,
+  saveJourney,
+  deleteJourney,
+  journeyTelemetry,
+  diffJourneyVersions,
+  triggered,
+} from "../src/lib/journeys";
+import { apply } from "../src/lib/actions";
 import { health } from "../src/lib/insights";
 import {
   escapeLikePattern,
@@ -933,5 +942,317 @@ describe("phase 5 scenario presets and analytics query sync", () => {
       end: "2026-05-14",
       filters: { channel: "WhatsApp", variant: "B" },
     });
+  });
+});
+
+describe("phase 6 multi-touch, sequential peeking, journey telemetry, inventory, and historical segments", () => {
+  it("splits multi-touch credit accurately for Linear and Time-decay attribution models", () => {
+    const s = structuredClone(db);
+    const c1 = s.campaigns[0];
+    const c2 = s.campaigns[1];
+    const cust = s.customers[0].id;
+    const order = {
+      id: uid(),
+      customer: cust,
+      product: s.products[0].id,
+      at: s.now,
+      gross: 10000,
+      discount: 0,
+      refund: 0,
+      cancelled: false,
+    };
+    s.orders = [order];
+    s.recipients = [
+      {
+        id: uid(),
+        customer: cust,
+        campaign: c1.id,
+        arm: "A",
+        at: s.now - 6 * day,
+        cost: 10,
+        reason: "",
+        message: "m1",
+      },
+      {
+        id: uid(),
+        customer: cust,
+        campaign: c2.id,
+        arm: "A",
+        at: s.now - hour,
+        cost: 10,
+        reason: "",
+        message: "m2",
+      },
+    ];
+    s.events = [
+      { id: uid(), customer: cust, campaign: c1.id, at: s.now - 6 * day, kind: "Clicked" },
+      { id: uid(), customer: cust, campaign: c2.id, at: s.now - hour, kind: "Clicked" },
+    ];
+
+    s.settings.model = "Linear";
+    const linearShares = attributeShares(s).get(order.id)!;
+    expect(linearShares).toHaveLength(2);
+    expect(linearShares[0].weight).toBeCloseTo(0.5, 6);
+    expect(linearShares[1].weight).toBeCloseTo(0.5, 6);
+    const linearRep = report(s, profiles(s), { from: s.now - day, to: s.now + 1 });
+    expect(linearRep.attributed).toBe(10000);
+    expect(linearRep.comparison.find((r) => r.id === c1.id)?.revenue).toBe(5000);
+    expect(linearRep.comparison.find((r) => r.id === c2.id)?.revenue).toBe(5000);
+
+    s.settings.model = "Time-decay";
+    const decayShares = attributeShares(s).get(order.id)!;
+    expect(decayShares).toHaveLength(2);
+    expect(decayShares[0].event.campaign).toBe(c2.id);
+    expect(decayShares[0].weight).toBeGreaterThan(0.7);
+    expect(decayShares[0].weight + decayShares[1].weight).toBeCloseTo(1, 6);
+    const decayRep = report(s, profiles(s), { from: s.now - day, to: s.now + 1 });
+    const recentRev = decayRep.comparison.find((r) => r.id === c2.id)!.revenue;
+    const olderRev = decayRep.comparison.find((r) => r.id === c1.id)!.revenue;
+    expect(recentRev).toBeGreaterThan(olderRev);
+    expect(recentRev + olderRev).toBe(10000);
+  });
+
+  it("flags O'Brien–Fleming peeking risk on open windows and clears once closed", () => {
+    const start = db.now - 1.4 * day; // 20% of a 7-day window -> OBF z ~ 4.38
+    const peeking = sequentialCheck({
+      treatmentPurchasers: 26,
+      treatmentN: 200,
+      controlPurchasers: 12,
+      controlN: 200,
+      start,
+      windowDays: 7,
+      now: db.now,
+      campaignStatus: "Completed",
+    })!;
+    expect(peeking.isOpen).toBe(true);
+    expect(peeking.naiveSignificant).toBe(true);
+    expect(peeking.sequentialSignificant).toBe(false);
+    expect(peeking.status).toBe("peeking-risk");
+    expect(peeking.zBoundary).toBeGreaterThan(4);
+
+    const earlyCross = sequentialCheck({
+      treatmentPurchasers: 80,
+      treatmentN: 200,
+      controlPurchasers: 15,
+      controlN: 200,
+      start,
+      windowDays: 7,
+      now: db.now,
+      campaignStatus: "Completed",
+    })!;
+    expect(earlyCross.sequentialSignificant).toBe(true);
+    expect(earlyCross.status).toBe("early-stop-supported");
+
+    const closed = sequentialCheck({
+      treatmentPurchasers: 26,
+      treatmentN: 200,
+      controlPurchasers: 12,
+      controlN: 200,
+      start: db.now - 10 * day,
+      windowDays: 7,
+      now: db.now,
+      campaignStatus: "Completed",
+    })!;
+    expect(closed.isOpen).toBe(false);
+    expect(closed.informationFraction).toBe(1);
+    expect(closed.zBoundary).toBeCloseTo(1.96, 2);
+    expect(closed.status).toBe("closed");
+  });
+
+  it("computes per-node journey telemetry and structural version diffs", () => {
+    const state = structuredClone(db);
+    const flow = state.workflows[0];
+    flow.active = true;
+    Object.assign(state.settings, {
+      delivery: 100,
+      read: 100,
+      click: 100,
+      purchase: 100,
+      unsubscribe: 0,
+    });
+    const shoppers = profiles(state)
+      .filter((c) => c.open && !exclusion(state, c, "WhatsApp"))
+      .slice(0, 2);
+    expect(shoppers).toHaveLength(2);
+    enroll(state, { workflow: flow.id, customer: shoppers[0].id });
+    enroll(state, { workflow: flow.id, customer: shoppers[1].id });
+    processDue(state);
+    // Revoke consent for the second shopper before the 2h wait elapses.
+    preference(state, {
+      id: shoppers[1].id,
+      channel: "WhatsApp",
+      allowed: false,
+    });
+    state.now += 2 * hour;
+    processDue(state);
+
+    const tele = journeyTelemetry(state, flow, 1);
+    const triggerStep = flow.versions[0][0];
+    const eligibleStep = flow.versions[0].find(
+      (step) => step.type === "Customer eligible?",
+    )!;
+    const sendStep = flow.versions[0].find(
+      (step) => step.type === "Send WhatsApp",
+    )!;
+    expect(tele[triggerStep.id].entered).toBe(2);
+    expect(tele[eligibleStep.id].yes).toBe(1);
+    expect(tele[eligibleStep.id].no).toBe(1);
+    expect(tele[sendStep.id].sent).toBe(1);
+    expect(tele[sendStep.id].delivered).toBe(1);
+    expect(tele[sendStep.id].converted).toBe(1);
+
+    const v1 = structuredClone(flow.versions[0]);
+    const v2 = structuredClone(v1);
+    v2[1].value = "4"; // modified
+    v2[2].x += 50; // moved only
+    const removed = v2.pop()!; // removed Exit
+    const added = {
+      id: "new-node",
+      type: "Send SMS",
+      value: "Hi {{first_name}}",
+      x: 100,
+      y: 200,
+      next: "",
+      no: "",
+    };
+    v2.push(added);
+
+    const diff = diffJourneyVersions(v1, v2);
+    expect(diff.added.map((s) => s.id)).toEqual(["new-node"]);
+    expect(diff.removed.map((s) => s.id)).toEqual([removed.id]);
+    expect(diff.modified).toHaveLength(1);
+    expect(diff.modified[0].changes).toEqual([
+      { field: "value", before: "2", after: "4" },
+    ]);
+    expect(diff.movedCount).toBe(1);
+  });
+
+  it("tracks synthetic stockout/restock events, SKU back-in-stock triggers, and same-SKU cart recovery", () => {
+    const state = structuredClone(db);
+    const sku = state.products[0];
+    const otherSku = state.products[1];
+    const shopper = state.customers[0];
+
+    state.carts = [
+      {
+        id: uid(),
+        customer: shopper.id,
+        product: sku.id,
+        at: state.now - 2 * day,
+        gross: sku.price,
+      },
+    ];
+    state.orders = [
+      // Purchase of a different SKU should NOT count as recovering `sku`'s cart.
+      {
+        id: uid(),
+        customer: shopper.id,
+        product: otherSku.id,
+        at: state.now - day,
+        gross: otherSku.price,
+        discount: 0,
+        refund: 0,
+        cancelled: false,
+      },
+    ];
+
+    apply(state, "inventory", { product: sku.id, stock: 0 });
+    expect(sku.stock).toBe(0);
+    expect(state.inventoryEvents?.[0].kind).toBe("Stockout");
+
+    const triggerStep = {
+      id: "t1",
+      type: "Product back in stock",
+      value: sku.id,
+      x: 0,
+      y: 0,
+      next: "",
+      no: "",
+    };
+    const shopperProfile = profiles(state).find((c) => c.id === shopper.id)!;
+    expect(triggered(state, shopperProfile, triggerStep)).toBe(false);
+
+    apply(state, "inventory", { product: sku.id, stock: 25 });
+    expect(sku.stock).toBe(25);
+    expect(sku.restockedAt).toBe(state.now);
+    expect(state.inventoryEvents?.[0].kind).toBe("Restock");
+    expect(triggered(state, shopperProfile, triggerStep)).toBe(true);
+    expect(
+      triggered(state, shopperProfile, { ...triggerStep, value: "*" }),
+    ).toBe(true);
+
+    const beforeRecovery = report(state, profiles(state), {
+      from: state.now - 7 * day,
+      to: state.now + 1,
+    });
+    const skuRowBefore = beforeRecovery.skuRecovery.find(
+      (r) => r.id === sku.id,
+    )!;
+    expect(skuRowBefore.abandonedCarts).toBe(1);
+    expect(skuRowBefore.recoveredCarts).toBe(0);
+
+    state.orders.push({
+      id: uid(),
+      customer: shopper.id,
+      product: sku.id,
+      at: state.now,
+      gross: sku.price,
+      discount: 0,
+      refund: 0,
+      cancelled: false,
+    });
+    const afterRecovery = report(state, profiles(state), {
+      from: state.now - 7 * day,
+      to: state.now + 1,
+    });
+    const skuRowAfter = afterRecovery.skuRecovery.find(
+      (r) => r.id === sku.id,
+    )!;
+    expect(skuRowAfter.recoveredCarts).toBe(1);
+    expect(skuRowAfter.recoveredRevenue).toBe(sku.price);
+    expect(skuRowAfter.recoveryRate).toBe(1);
+  });
+
+  it("evaluates historical segment membership as of the requested period end", () => {
+    const state = structuredClone(db);
+    const shopper = state.customers[0];
+    const cutoff = state.now - 15 * day;
+    shopper.joined = state.now - 60 * day;
+    // Only order happened AFTER cutoff, so at `cutoff` the shopper was a "New customer" (0 orders).
+    state.orders = [
+      {
+        id: uid(),
+        customer: shopper.id,
+        product: state.products[0].id,
+        at: state.now - 2 * day,
+        gross: 50000,
+        discount: 0,
+        refund: 0,
+        cancelled: false,
+      },
+    ];
+    state.customers = [shopper];
+    const newCustomersSeg = state.segments.find(
+      (seg) => seg.name === "New customers",
+    )!;
+    const currentPeople = profiles(state);
+
+    const historicalRep = report(state, currentPeople, {
+      from: cutoff - 10 * day,
+      to: cutoff + 1,
+      segment: newCustomersSeg.id,
+      segmentMode: "historical",
+    });
+    expect(historicalRep.segmentAsOf).toBe(cutoff);
+    expect(historicalRep.segmentMembers).toBe(1);
+
+    const currentModeRep = report(state, currentPeople, {
+      from: cutoff - 10 * day,
+      to: cutoff + 1,
+      segment: newCustomersSeg.id,
+      segmentMode: "current",
+    });
+    expect(currentModeRep.segmentAsOf).toBeNull();
+    expect(currentModeRep.segmentMembers).toBe(0);
   });
 });

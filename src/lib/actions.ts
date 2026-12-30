@@ -1,4 +1,4 @@
-import { preferences } from "./model";
+import { preferences, id, find, uid } from "./model";
 import { z } from "zod";
 import { saveJourney, deleteJourney, enroll } from "./journeys";
 import { launch, transition, simulate } from "./execution";
@@ -70,6 +70,27 @@ export function apply(db: Store, type: string, input: unknown) {
       return deleteSegment(db, input);
     case "customer":
       return preference(db, input);
+    case "inventory": {
+      const { product, stock } = z
+        .object({
+          product: id,
+          stock: z.number().int().min(0).max(100000),
+        })
+        .parse(input);
+      const item = find(db.products, product);
+      const prevStock = item.stock ?? 0;
+      item.stock = stock;
+      if (stock > prevStock && stock > 0) item.restockedAt = db.now;
+      db.inventoryEvents ??= [];
+      db.inventoryEvents.unshift({
+        id: uid(),
+        product: item.id,
+        kind: stock === 0 ? "Stockout" : "Restock",
+        stock,
+        at: db.now,
+      });
+      return;
+    }
     default:
       throw Error("Unknown operation");
   }

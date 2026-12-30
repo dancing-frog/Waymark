@@ -24,6 +24,7 @@ const snapshotSchema = z.object({
   insights: z.record(z.string(), z.string()),
   paused: z.boolean(),
   reminders: z.array(z.any()).optional(),
+  inventoryEvents: z.array(z.any()).optional(),
 });
 export function parseSnapshot(raw: unknown): Store {
   return snapshotSchema.parse(raw) as Store;

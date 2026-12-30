@@ -2,7 +2,12 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Download, SlidersHorizontal, Upload } from "lucide-react";
-import { channels, type Settings as Options, type Store } from "@/lib/model";
+import {
+  attributionModels,
+  channels,
+  type Settings as Options,
+  type Store,
+} from "@/lib/model";
 import { parseSnapshot } from "@/lib/storage";
 import {
   SCENARIO_PRESETS,
@@ -205,7 +210,7 @@ function SettingsForm() {
           {field("wake", "Until (0–23)")}
           {field("control", "Default holdout (%)")}
           {field("window", "Click attribution window (days)")}
-          {field("model", "Attribution model", ["Last click", "First click"])}
+          {field("model", "Attribution model", attributionModels)}
           {field("fatigue", "Unopened message threshold")}
         </div>
         <label className="row mt-4 surface-warm p-3.5">

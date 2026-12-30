@@ -1,21 +1,81 @@
 import { type Store, type Event, type Arm, day, net } from "./model";
-import { group, type Profile } from "./customers";
+import { group, profiles, type Profile } from "./customers";
 import { matches } from "./segments";
 import { experiment, outcomes, ratio } from "./experiments";
-export function attribute(db: Store) {
+
+export type AttributionCredit = {
+  event: Event;
+  weight: number;
+};
+
+export type SkuRecoveryRow = {
+  id: string;
+  name: string;
+  category: string;
+  price: number;
+  stock: number;
+  restockedAt?: number;
+  abandonedCarts: number;
+  abandonedValue: number;
+  recoveredCarts: number;
+  recoveredRevenue: number;
+  recoveryRate: number | null;
+};
+
+export function attributeShares(db: Store) {
   const clicks = group(db.events.filter((e) => e.kind === "Clicked")),
-    credits = new Map<string, Event>();
+    credits = new Map<string, AttributionCredit[]>(),
+    windowMs = day * db.settings.window,
+    halfLifeMs = Math.max(day, windowMs / 2);
+
   for (const o of db.orders) {
     if (o.cancelled) continue;
     const candidates = clicks
       .get(o.customer)
-      ?.filter((e) => e.at <= o.at && o.at - e.at <= day * db.settings.window);
-    const event =
-      db.settings.model === "Last click" ? candidates?.[0] : candidates?.at(-1);
-    if (event) credits.set(o.id, event);
+      ?.filter((e) => e.at <= o.at && o.at - e.at <= windowMs);
+    if (!candidates?.length) continue;
+
+    switch (db.settings.model) {
+      case "Last click":
+        credits.set(o.id, [{ event: candidates[0], weight: 1 }]);
+        break;
+      case "First click":
+        credits.set(o.id, [{ event: candidates.at(-1)!, weight: 1 }]);
+        break;
+      case "Linear": {
+        const weight = 1 / candidates.length;
+        credits.set(
+          o.id,
+          candidates.map((event) => ({ event, weight })),
+        );
+        break;
+      }
+      case "Time-decay": {
+        const raw = candidates.map((event) => ({
+          event,
+          score: Math.pow(0.5, (o.at - event.at) / halfLifeMs),
+        }));
+        const total = raw.reduce((sum, item) => sum + item.score, 0) || 1;
+        credits.set(
+          o.id,
+          raw.map(({ event, score }) => ({ event, weight: score / total })),
+        );
+        break;
+      }
+    }
   }
   return credits;
 }
+
+export function attribute(db: Store) {
+  const shares = attributeShares(db),
+    credits = new Map<string, Event>();
+  for (const [orderId, list] of shares) {
+    if (list.length) credits.set(orderId, list[0].event);
+  }
+  return credits;
+}
+
 export type Filters = {
   from: number;
   to: number;
@@ -24,15 +84,25 @@ export type Filters = {
   objective?: string;
   segment?: string;
   variant?: string;
+  segmentMode?: "historical" | "current";
 };
+
 export function report(db: Store, people: Profile[], f: Filters) {
   const period = (at: number) => at >= f.from && at < f.to && at <= db.now,
     segment = db.segments.find((x) => x.id === f.segment),
+    periodEnd = Math.min(db.now, f.to - 1),
+    useHistorical =
+      Boolean(segment) &&
+      (f.segmentMode ?? "historical") === "historical" &&
+      periodEnd < db.now,
+    population = useHistorical ? profiles(db, periodEnd) : people,
     members = segment
-      ? people.filter((p) => matches(p, segment.rule, db))
+      ? population.filter((p) =>
+          matches(p, segment.rule, db, useHistorical ? periodEnd : db.now),
+        )
       : people,
     ids = new Set(members.map((p) => p.id)),
-    credits = attribute(db),
+    creditShares = attributeShares(db),
     campaigns = db.campaigns.filter(
       (c) =>
         (!f.campaign || c.id === f.campaign) &&
@@ -80,56 +150,140 @@ export function report(db: Store, people: Profile[], f: Filters) {
     buyers = new Set<string>(),
     conversionsByCampaign = new Map<string, number>(),
     recovered = new Set<string>(),
-    customers = new Map(members.map((x) => [x.id, x]));
+    customers = new Map(members.map((x) => [x.id, x])),
+    periodSkuOrders = new Map<string, { at: number; value: number }[]>();
   let revenue = 0,
     attributed = 0;
   for (const o of db.orders) {
     if (!period(o.at) || !ids.has(o.customer) || o.cancelled) continue;
-    const credit = credits.get(o.id),
-      campaign =
-        credit && arms.has(credit.campaign + o.customer)
-          ? credit.campaign
-          : undefined;
-    if (!campaign && filtered) continue;
+    const matchedShares = (creditShares.get(o.id) ?? []).filter((share) =>
+      arms.has(share.event.campaign + o.customer),
+    );
+    if (!matchedShares.length && filtered) continue;
     const value = net(o),
       b = bucket(o.at);
     if (!b) continue;
-    revenue += value;
-    b.revenue += value;
+    const matchedWeight = matchedShares.reduce(
+      (sum, share) => sum + share.weight,
+      0,
+    );
+    const countedRevenue = filtered ? value * matchedWeight : value;
+    revenue += countedRevenue;
+    b.revenue += countedRevenue;
     b.orders++;
+    if (value > 0) {
+      const skuKey = `${o.customer}:${o.product}`;
+      const list = periodSkuOrders.get(skuKey);
+      if (list) list.push({ at: o.at, value });
+      else periodSkuOrders.set(skuKey, [{ at: o.at, value }]);
+    }
     const c = customers.get(o.customer)!;
     if (c.first && c.first < o.at) b.repeat++;
     if (value > 0 && c.cart && c.cart.at < o.at && !recovered.has(c.id)) {
       b.recovered++;
       recovered.add(c.id);
     }
-    if (campaign) {
-      const totals = sales.get(campaign) ?? {
-        gross: 0,
-        discount: 0,
-        refund: 0,
-        revenue: 0,
-      };
-      totals.gross += o.gross;
-      totals.discount += o.discount;
-      totals.refund += o.refund;
-      totals.revenue += value;
-      sales.set(campaign, totals);
-      // Revenue follows the order date. Conversion uses a matched send cohort.
-      const key = campaign + o.customer,
-        sentAt = sends.get(key);
-      if (value > 0 && sentAt !== undefined && !buyers.has(key)) {
-        buyers.add(key);
-        conversionsByCampaign.set(
-          campaign,
-          (conversionsByCampaign.get(campaign) ?? 0) + 1,
-        );
-        bucket(sentAt).converted++;
+    if (matchedShares.length) {
+      for (const { event, weight } of matchedShares) {
+        const campaignId = event.campaign;
+        const totals = sales.get(campaignId) ?? {
+          gross: 0,
+          discount: 0,
+          refund: 0,
+          revenue: 0,
+        };
+        totals.gross += o.gross * weight;
+        totals.discount += o.discount * weight;
+        totals.refund += o.refund * weight;
+        totals.revenue += value * weight;
+        sales.set(campaignId, totals);
+        // Revenue follows the order date. Conversion uses a matched send cohort.
+        const key = campaignId + o.customer,
+          sentAt = sends.get(key);
+        if (value > 0 && sentAt !== undefined && !buyers.has(key)) {
+          buyers.add(key);
+          conversionsByCampaign.set(
+            campaignId,
+            (conversionsByCampaign.get(campaignId) ?? 0) + 1,
+          );
+          bucket(sentAt).converted++;
+        }
+        attributed += value * weight;
+        b.attributed += value * weight;
       }
-      attributed += value;
-      b.attributed += value;
     }
   }
+  revenue = Math.round(revenue);
+  attributed = Math.round(attributed);
+  for (const point of trend) {
+    point.revenue = Math.round(point.revenue);
+    point.attributed = Math.round(point.attributed);
+  }
+
+  const skuStats = new Map<
+    string,
+    {
+      abandonedCarts: number;
+      abandonedValue: number;
+      recoveredCarts: number;
+      recoveredRevenue: number;
+    }
+  >();
+  const cartLookbackStart = f.from - db.settings.window * day;
+  for (const cart of db.carts) {
+    if (
+      !ids.has(cart.customer) ||
+      cart.at < cartLookbackStart ||
+      cart.at >= f.to ||
+      cart.at > db.now
+    )
+      continue;
+    const entry = skuStats.get(cart.product) ?? {
+      abandonedCarts: 0,
+      abandonedValue: 0,
+      recoveredCarts: 0,
+      recoveredRevenue: 0,
+    };
+    entry.abandonedCarts++;
+    entry.abandonedValue += cart.gross;
+    const matchingOrder = periodSkuOrders
+      .get(`${cart.customer}:${cart.product}`)
+      ?.find((ord) => ord.at > cart.at);
+    if (matchingOrder) {
+      entry.recoveredCarts++;
+      entry.recoveredRevenue += matchingOrder.value;
+    }
+    skuStats.set(cart.product, entry);
+  }
+  const skuRecovery: SkuRecoveryRow[] = db.products
+    .map((prod) => {
+      const stat = skuStats.get(prod.id) ?? {
+        abandonedCarts: 0,
+        abandonedValue: 0,
+        recoveredCarts: 0,
+        recoveredRevenue: 0,
+      };
+      return {
+        id: prod.id,
+        name: prod.name,
+        category: prod.category,
+        price: prod.price,
+        stock: prod.stock ?? 0,
+        restockedAt: prod.restockedAt,
+        ...stat,
+        recoveryRate: ratio(stat.recoveredCarts, stat.abandonedCarts),
+      };
+    })
+    .filter(
+      (row) =>
+        row.abandonedCarts > 0 || row.stock === 0 || Boolean(row.restockedAt),
+    )
+    .sort(
+      (a, b) =>
+        b.abandonedCarts - a.abandonedCarts ||
+        Number(a.stock > 0) - Number(b.stock > 0) ||
+        b.abandonedValue - a.abandonedValue,
+    );
   const activeIds = new Set<string>(),
     uniqueSenders = new Set<string>(),
     sentByCampaign = new Map<string, number>();
@@ -200,11 +354,17 @@ export function report(db: Store, people: Profile[], f: Filters) {
           lift = result.delta.lift;
         }
       }
-      const totals = sales.get(c.id) ?? {
+      const rawTotals = sales.get(c.id) ?? {
         gross: 0,
         discount: 0,
         refund: 0,
         revenue: 0,
+      };
+      const totals = {
+        gross: Math.round(rawTotals.gross),
+        discount: Math.round(rawTotals.discount),
+        refund: Math.round(rawTotals.refund),
+        revenue: Math.round(rawTotals.revenue),
       };
       const messaging = costs.get(c.id) ?? 0,
         ai = period(c.start) ? c.aiCost : 0,
@@ -266,5 +426,8 @@ export function report(db: Store, people: Profile[], f: Filters) {
     comparison,
     variants: by("arm", ["A", "B", "Control"] satisfies Arm[]),
     channels: by("channel", ["WhatsApp", "Email", "SMS"]),
+    skuRecovery,
+    segmentAsOf: useHistorical ? periodEnd : null,
+    segmentMembers: members.length,
   };
 }

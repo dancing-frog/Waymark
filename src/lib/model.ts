@@ -3,6 +3,13 @@ export const day = 86400000,
   hour = day / 24;
 export const channels = ["WhatsApp", "Email", "SMS"] as const;
 export type Channel = (typeof channels)[number];
+export const attributionModels = [
+  "Last click",
+  "First click",
+  "Linear",
+  "Time-decay",
+] as const;
+export type AttributionModel = (typeof attributionModels)[number];
 export const objectives = [
   "Cart recovery",
   "Customer reactivation",
@@ -137,7 +144,7 @@ export const preferences = z.object({
   control: percent,
   approval: z.boolean(),
   allow: z.array(z.enum(channels)),
-  model: z.enum(["Last click", "First click"]),
+  model: z.enum(attributionModels),
   cost: z.record(z.enum(channels), z.number().int().min(0).max(100000)),
   ai: z.number().int().min(0).max(1000000),
   cogs: percent,
@@ -215,6 +222,15 @@ export type Product = {
   name: string;
   category: string;
   price: number;
+  stock?: number;
+  restockedAt?: number;
+};
+export type InventoryEvent = {
+  id: string;
+  product: string;
+  kind: "Stockout" | "Restock";
+  stock: number;
+  at: number;
 };
 export type Basket = {
   id: string;
@@ -283,6 +299,12 @@ export type Journey = {
   versions: Step[][];
   active: boolean;
 };
+export type JourneyTraceEntry = {
+  node: string;
+  outcome: "entered" | "yes" | "no" | "sent" | "skipped" | "wait" | "exit";
+  reason?: string;
+  at: number;
+};
 export type Enrollment = {
   id: string;
   customer: string;
@@ -290,6 +312,7 @@ export type Enrollment = {
   version: number;
   at: number;
   log: string[];
+  trace?: JourneyTraceEntry[];
   arm?: Arm;
   done: boolean;
 };
@@ -315,6 +338,7 @@ export type Store = {
   insights: Record<string, string>;
   paused: boolean;
   reminders?: { id: string; customer: string; at: number; text: string }[];
+  inventoryEvents?: InventoryEvent[];
 };
 export const uid = () => crypto.randomUUID();
 export function hash(s: string) {

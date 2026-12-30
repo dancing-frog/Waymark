@@ -6,6 +6,105 @@ const POWER_Z_80 = 0.8416;
 const MIN_CONCLUSIVE_ARM_SIZE = 100;
 const MIN_SRM_SAMPLE_SIZE = 20;
 const SRM_P_THRESHOLD = 0.01;
+const MAX_SEQUENTIAL_Z = 8;
+
+function normalTwoSidedP(z: number) {
+  const x = Math.abs(z) / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * x);
+  const poly =
+    ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) *
+      t +
+      0.254829592) *
+    t;
+  return Math.max(0, Math.min(1, poly * Math.exp(-x * x)));
+}
+
+export type SequentialStatus =
+  | "closed"
+  | "collecting"
+  | "peeking-risk"
+  | "early-stop-supported";
+
+export function sequentialCheck({
+  treatmentPurchasers,
+  treatmentN,
+  controlPurchasers,
+  controlN,
+  start,
+  windowDays,
+  now,
+  campaignStatus,
+}: {
+  treatmentPurchasers: number;
+  treatmentN: number;
+  controlPurchasers: number;
+  controlN: number;
+  start: number;
+  windowDays: number;
+  now: number;
+  campaignStatus: Campaign["status"];
+}) {
+  if (
+    treatmentN <= 0 ||
+    controlN <= 0 ||
+    campaignStatus === "Draft" ||
+    campaignStatus === "Cancelled"
+  )
+    return null;
+
+  const windowMs = Math.max(1, windowDays * day);
+  const complete =
+    campaignStatus === "Completed" || campaignStatus === "Archived";
+  const elapsedMs = start > 0 ? Math.max(0, now - start) : 0;
+  const isOpen = !complete || now < start + windowMs;
+  const informationFraction = isOpen
+    ? Math.max(0.05, Math.min(0.99, elapsedMs / windowMs))
+    : 1;
+  const zBoundary = isOpen
+    ? Math.min(MAX_SEQUENTIAL_Z, WILSON_Z_95 / Math.sqrt(informationFraction))
+    : WILSON_Z_95;
+  const alphaSpent = normalTwoSidedP(zBoundary);
+
+  const pooled =
+    (treatmentPurchasers + controlPurchasers) / (treatmentN + controlN);
+  const se = Math.sqrt(
+    pooled * (1 - pooled) * (1 / treatmentN + 1 / controlN),
+  );
+  const zStat =
+    se > 0
+      ? (treatmentPurchasers / treatmentN - controlPurchasers / controlN) / se
+      : 0;
+  const twoSidedP = normalTwoSidedP(zStat);
+  const naiveSignificant = Math.abs(zStat) >= WILSON_Z_95;
+  const sequentialSignificant = Math.abs(zStat) >= zBoundary;
+  const minArmMet = Math.min(treatmentN, controlN) >= MIN_CONCLUSIVE_ARM_SIZE;
+
+  const status: SequentialStatus = !isOpen
+    ? "closed"
+    : naiveSignificant && !sequentialSignificant
+      ? "peeking-risk"
+      : sequentialSignificant && minArmMet
+        ? "early-stop-supported"
+        : "collecting";
+
+  const remainingHours =
+    isOpen && start > 0
+      ? Math.max(0, Math.ceil((start + windowMs - now) / (day / 24)))
+      : 0;
+
+  return {
+    isOpen,
+    informationFraction,
+    zBoundary,
+    alphaSpent,
+    zStat,
+    twoSidedP,
+    naiveSignificant,
+    sequentialSignificant,
+    status,
+    remainingHours,
+  };
+}
 
 export const ratio = (n: number, d: number) => (d ? n / d : null);
 export const pct = (n: number | null) =>
@@ -271,6 +370,16 @@ export function experiment(
       [control.n, a.n, b.n],
       [c.control, c.split, 100 - c.control - c.split],
     ),
+    sequential = sequentialCheck({
+      treatmentPurchasers: t.purchasers,
+      treatmentN: t.n,
+      controlPurchasers: control.purchasers,
+      controlN: control.n,
+      start: c.start,
+      windowDays: c.window,
+      now: db.now,
+      campaignStatus: c.status,
+    }),
     complete = c.status === "Completed" || c.status === "Archived",
     status =
       c.status === "Draft"
@@ -293,6 +402,7 @@ export function experiment(
     delta,
     ab,
     srm,
+    sequential,
     arms: [control, a, b, t].map((arm) => ({
       ...arm,
       delta: arm === control ? null : compareArms(arm, control),

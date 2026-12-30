@@ -5,7 +5,7 @@ import * as schema from "./schema";
 import { type Store, defaults, uid, day, net } from "../model";
 import { profiles, group } from "../customers";
 import { matches } from "../segments";
-import { attribute } from "../analytics";
+import { attributeShares } from "../analytics";
 import { apply } from "../actions";
 import { processDue } from "../execution";
 import { permitted } from "../permissions";
@@ -60,13 +60,22 @@ const keys = [
   "jobs",
 ] as const;
 type Key = (typeof keys)[number];
-const meta = ({ settings, now, seed, paused, insights, reminders }: Store) => ({
+const meta = ({
   settings,
   now,
   seed,
   paused,
   insights,
   reminders,
+  inventoryEvents,
+}: Store) => ({
+  settings,
+  now,
+  seed,
+  paused,
+  insights,
+  reminders,
+  inventoryEvents,
 });
 async function load(tx: Tx, workspace: string, lock: boolean) {
   const baseQuery = tx
@@ -354,21 +363,17 @@ async function project(tx: Tx, state: Store, type: string) {
     select ${workspace},customer,segment from wanted w where not exists
       (select 1 from segment_memberships m where m.workspace=${workspace} and w.customer=m.customer and w.segment=m.segment)`);
   if (type === "customer" || type === "segment") return;
-  const clicks = attribute(state);
+  const clickShares = attributeShares(state);
   const credits = state.orders.flatMap((order) => {
-    const event = clicks.get(order.id);
-    return event
-      ? [
-          {
-            workspace,
-            order: order.id,
-            campaign: event.campaign,
-            event: event.id,
-            model: state.settings.model,
-            amount: net(order),
-          },
-        ]
-      : [];
+    const shares = clickShares.get(order.id) ?? [];
+    return shares.map(({ event, weight }) => ({
+      workspace,
+      order: order.id,
+      campaign: event.campaign,
+      event: event.id,
+      model: state.settings.model,
+      amount: Math.round(net(order) * weight),
+    }));
   });
   await tx
     .delete(schema.attribution)

@@ -122,7 +122,7 @@ export function Experiments({ id }: { id?: string }) {
       </>
     );
 
-  const { arms, c, status, delta, ab, srm, t } = row;
+  const { arms, c, status, delta, ab, srm, sequential, t } = row;
   return (
     <>
       <div className="row between">
@@ -173,7 +173,56 @@ export function Experiments({ id }: { id?: string }) {
                 </span>
               </InfoTooltip>
             )}
+            {sequential && (
+              <InfoTooltip
+                content={`O'Brien–Fleming sequential check at ${(sequential.informationFraction * 100).toFixed(0)}% window progress: |z| = ${Math.abs(sequential.zStat).toFixed(2)}, boundary = ${sequential.zBoundary.toFixed(2)} (spent α = ${sequential.alphaSpent.toFixed(4)}).`}
+              >
+                <span
+                  tabIndex={0}
+                  className={
+                    (sequential.status === "peeking-risk"
+                      ? "badge badge-danger mono"
+                      : sequential.status === "early-stop-supported"
+                        ? "badge badge-olive mono"
+                        : sequential.status === "collecting"
+                          ? "badge badge-ochre mono"
+                          : "badge badge-neutral mono") +
+                    " cursor-help focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
+                  }
+                >
+                  {sequential.status === "peeking-risk"
+                    ? `Peeking risk (|z|=${Math.abs(sequential.zStat).toFixed(2)} < ${sequential.zBoundary.toFixed(2)})`
+                    : sequential.status === "early-stop-supported"
+                      ? `OBF crossed (|z|=${Math.abs(sequential.zStat).toFixed(2)})`
+                      : sequential.status === "collecting"
+                        ? `Interim ${(sequential.informationFraction * 100).toFixed(0)}% · OBF z≥${sequential.zBoundary.toFixed(2)}`
+                        : `Window closed · |z|=${Math.abs(sequential.zStat).toFixed(2)}`}
+                </span>
+              </InfoTooltip>
+            )}
           </div>
+          {sequential?.status === "peeking-risk" && (
+            <div className="surface-accent p-3.5 text-xs text-[var(--color-danger)] font-medium">
+              Peeking warning: the fixed-horizon 95% test looks significant (|z|
+              = {Math.abs(sequential.zStat).toFixed(2)} ≥ 1.96), but at{" "}
+              {(sequential.informationFraction * 100).toFixed(0)}% of the
+              observation window ({sequential.remainingHours}h remaining) the
+              O&apos;Brien–Fleming boundary requires |z| ≥{" "}
+              {sequential.zBoundary.toFixed(2)} (α ={" "}
+              {sequential.alphaSpent.toFixed(4)}). Keep the experiment running
+              until the window closes.
+            </div>
+          )}
+          {sequential?.status === "collecting" && (
+            <p className="text-xs surface-warm px-3.5 py-2.5">
+              Interim readout at{" "}
+              {(sequential.informationFraction * 100).toFixed(0)}% of the{" "}
+              {c.window}-day window ({sequential.remainingHours}h remaining).
+              Under O&apos;Brien–Fleming alpha-spending, early stopping requires
+              |z| ≥ {sequential.zBoundary.toFixed(2)} (current |z| ={" "}
+              {Math.abs(sequential.zStat).toFixed(2)}).
+            </p>
+          )}
           {srm?.mismatch && (
             <p className="text-xs text-[var(--color-danger)] font-medium">
               Sample Ratio Mismatch detected: observed arm proportions (

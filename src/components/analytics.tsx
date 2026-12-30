@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { formatInTimeZone } from "date-fns-tz";
-import { Download, Link2, Sparkles } from "lucide-react";
+import { Download, Link2, PackageCheck, PackageX, Sparkles } from "lucide-react";
 import { day, channels, objectives } from "@/lib/model";
 import { matches } from "@/lib/segments";
 import { categories } from "@/lib/customers";
@@ -28,7 +28,7 @@ import {
 } from "./analytics/charts";
 
 export default function Analytics({ full = false }: { full?: boolean }) {
-  const { db, people, when, cash, notify } = useWorkspace();
+  const { db, people, when, cash, notify, save, role } = useWorkspace();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -40,6 +40,9 @@ export default function Analytics({ full = false }: { full?: boolean }) {
       formatLocalDate(db.now - 29 * day, s.zone),
       formatLocalDate(db.now, s.zone),
     ),
+  );
+  const [segmentMode, setSegmentMode] = useState<"historical" | "current">(
+    "historical",
   );
   const { range, start, end, filters } = query;
 
@@ -70,8 +73,13 @@ export default function Analytics({ full = false }: { full?: boolean }) {
   const { results, segments } = useMemo(() => {
     const computedResults = valid
       ? [
-          report(db, people, { from, to, ...filters }),
-          report(db, people, { from: 2 * from - to, to: from, ...filters }),
+          report(db, people, { from, to, ...filters, segmentMode }),
+          report(db, people, {
+            from: 2 * from - to,
+            to: from,
+            ...filters,
+            segmentMode,
+          }),
         ]
       : null;
     const computedSegments = db.segments.map((seg) => {
@@ -89,7 +97,7 @@ export default function Analytics({ full = false }: { full?: boolean }) {
       };
     });
     return { results: computedResults, segments: computedSegments };
-  }, [valid, db, people, from, to, filters]);
+  }, [valid, db, people, from, to, filters, segmentMode]);
 
   const hasActiveFilters = Object.values(filters).some(Boolean);
 
@@ -224,6 +232,23 @@ export default function Analytics({ full = false }: { full?: boolean }) {
                 </select>
               </label>
             ))}
+            {filters.segment && (
+              <label>
+                Segment basis
+                <select
+                  aria-label="Segment basis"
+                  value={segmentMode}
+                  onChange={(e) =>
+                    setSegmentMode(
+                      e.target.value === "current" ? "current" : "historical",
+                    )
+                  }
+                >
+                  <option value="historical">Historical (period end)</option>
+                  <option value="current">Current</option>
+                </select>
+              </label>
+            )}
             {hasActiveFilters && (
               <Button
                 variant="ghost"
@@ -266,6 +291,19 @@ export default function Analytics({ full = false }: { full?: boolean }) {
               Export CSV
             </Button>
           </div>
+          {filters.segment && (
+            <div className="row mt-3 pt-3 border-t border-[var(--border-subtle)] text-xs">
+              <span className="badge badge-neutral mono">
+                {r.segmentAsOf
+                  ? `Historical membership as of ${when(r.segmentAsOf)}`
+                  : "Current membership"}
+              </span>
+              <span>
+                {r.segmentMembers.toLocaleString()} matching shoppers in active
+                period
+              </span>
+            </div>
+          )}
         </Panel>
       )}
       <Stats stats={stats.slice(0, 4)} currency={s.currency} />
@@ -395,10 +433,140 @@ export default function Analytics({ full = false }: { full?: boolean }) {
               Conversion rate divides distinct campaign–customer pairs with both
               a send and a credited order in the period by sends. Revenue uses
               order dates. Delivery counts events. Campaign, channel, objective
-              and variant filters restrict sales to credited orders. Segment
-              membership is current. Lifecycle and segment charts describe the
-              workspace.
+              and variant filters restrict sales to credited orders ({s.model}{" "}
+              over {s.window} days). Segment filters evaluate membership as of
+              the period end in historical mode. Lifecycle and segment charts
+              describe the workspace.
             </p>
+          </Panel>
+          <Panel
+            title="SKU cart recovery & synthetic inventory"
+            extra={
+              <div className="row !gap-2">
+                <span className="badge badge-danger mono">
+                  {db.products.filter((p) => (p.stock ?? 0) === 0).length} out
+                  of stock
+                </span>
+                <span className="badge badge-olive mono">
+                  {
+                    db.products.filter(
+                      (p) =>
+                        (p.stock ?? 0) > 0 &&
+                        p.restockedAt &&
+                        db.now - p.restockedAt <= 7 * day,
+                    ).length
+                  }{" "}
+                  restocked (7d)
+                </span>
+                <Action secondary to="/dashboard/automations">
+                  Back-in-stock journeys
+                </Action>
+              </div>
+            }
+          >
+            <p className="mb-4 text-xs">
+              Tracks abandoned carts recovered on the exact same SKU in the
+              active window. Trigger synthetic stockout or restock events below
+              to test SKU-aware Back-in-stock automation triggers.
+            </p>
+            <Table
+              items={r.skuRecovery}
+              rowKey={(sku) => sku.id}
+              size={8}
+              search={(sku) => `${sku.name} ${sku.category}`}
+              sortBy={{
+                Product: (sku) => sku.name,
+                Stock: (sku) => sku.stock,
+                Abandoned: (sku) => sku.abandonedCarts,
+                "Cart value": (sku) => sku.abandonedValue,
+                Recovered: (sku) => sku.recoveredCarts,
+                "Recovery rate": (sku) => sku.recoveryRate,
+                "Recovered rev": (sku) => sku.recoveredRevenue,
+              }}
+              columns={{
+                Product: (sku) => (
+                  <div>
+                    <b className="text-[var(--color-ink)]">{sku.name}</b>
+                    <p className="text-xs">{sku.category}</p>
+                  </div>
+                ),
+                Stock: (sku) =>
+                  sku.stock === 0 ? (
+                    <span className="badge badge-danger mono">
+                      Out of stock
+                    </span>
+                  ) : sku.restockedAt && db.now - sku.restockedAt <= 7 * day ? (
+                    <span className="badge badge-olive mono">
+                      Restocked · {sku.stock}
+                    </span>
+                  ) : (
+                    <span className="badge badge-neutral mono">
+                      {sku.stock} in stock
+                    </span>
+                  ),
+                Abandoned: (sku) => sku.abandonedCarts,
+                "Cart value": (sku) => cash(sku.abandonedValue),
+                Recovered: (sku) => sku.recoveredCarts,
+                "Recovery rate": (sku) => pct(sku.recoveryRate),
+                "Recovered rev": (sku) => cash(sku.recoveredRevenue),
+                Inventory: (sku) =>
+                  ["OWNER", "ADMIN", "MARKETER"].includes(role) ? (
+                    <Button
+                      variant="outline"
+                      onClick={() =>
+                        save(
+                          "inventory",
+                          {
+                            product: sku.id,
+                            stock: sku.stock > 0 ? 0 : 20,
+                          },
+                          sku.stock > 0
+                            ? `Marked ${sku.name} out of stock`
+                            : `Restocked ${sku.name} (+20 units)`,
+                        )
+                      }
+                    >
+                      {sku.stock > 0 ? (
+                        <>
+                          <PackageX />
+                          Stockout
+                        </>
+                      ) : (
+                        <>
+                          <PackageCheck />
+                          Restock +20
+                        </>
+                      )}
+                    </Button>
+                  ) : (
+                    "—"
+                  ),
+              }}
+            />
+            {Boolean(db.inventoryEvents?.length) && (
+              <div className="mt-4 pt-3 border-t border-[var(--border-subtle)] stack !gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wider mono text-[var(--color-muted)]">
+                  Recent inventory events
+                </span>
+                <div className="row !gap-2">
+                  {db.inventoryEvents!.slice(0, 6).map((ev) => (
+                    <span
+                      key={ev.id}
+                      className={
+                        ev.kind === "Stockout"
+                          ? "badge badge-danger mono"
+                          : "badge badge-olive mono"
+                      }
+                    >
+                      {ev.kind} ·{" "}
+                      {db.products.find((p) => p.id === ev.product)?.name ??
+                        "SKU"}{" "}
+                      · {when(ev.at)}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
           </Panel>
           <Panel title="Attributed contribution">
             <p className="mb-4 text-xs">

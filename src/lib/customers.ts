@@ -67,13 +67,25 @@ function classify(orders: Store["orders"], s: Settings, now: number) {
     score: `${r}${f}${m}`,
   };
 }
-export function profiles(db: Store) {
-  const orders = group(db.orders),
-    carts = group(db.carts),
-    events = group(db.events),
-    consents = group(db.consents),
-    products = new Map(db.products.map((p) => [p.id, p]));
-  return db.customers.map((c) => {
+export function profiles(db: Store, asOf = db.now) {
+  const historical = asOf < db.now;
+  const orders = group(
+      historical ? db.orders.filter((o) => o.at <= asOf) : db.orders,
+    ),
+    carts = group(
+      historical ? db.carts.filter((cart) => cart.at <= asOf) : db.carts,
+    ),
+    events = group(
+      historical ? db.events.filter((e) => e.at <= asOf) : db.events,
+    ),
+    consents = group(
+      historical ? db.consents.filter((h) => h.at <= asOf) : db.consents,
+    ),
+    products = new Map(db.products.map((p) => [p.id, p])),
+    customers = historical
+      ? db.customers.filter((c) => c.joined <= asOf)
+      : db.customers;
+  return customers.map((c) => {
     const purchases = orders.get(c.id) ?? [],
       completed = purchases.filter((o) => !o.cancelled),
       last = completed[0]?.at,
@@ -86,11 +98,11 @@ export function profiles(db: Store) {
       interaction = activity.find((e) =>
         ["Read", "Clicked", "Converted"].includes(e.kind),
       ),
-      rfm = classify(completed, db.settings, db.now),
+      rfm = classify(completed, db.settings, asOf),
       prior = classify(
-        completed.filter((o) => o.at <= db.now - 30 * day),
+        completed.filter((o) => o.at <= asOf - 30 * day),
         db.settings,
-        db.now - 30 * day,
+        asOf - 30 * day,
       );
     return {
       ...c,
@@ -119,8 +131,8 @@ export function profiles(db: Store) {
       events: activity,
       sent,
       interaction,
-      week: sent.filter((e) => e.at > db.now - 7 * day).length,
-      month: sent.filter((e) => e.at > db.now - 30 * day).length,
+      week: sent.filter((e) => e.at > asOf - 7 * day).length,
+      month: sent.filter((e) => e.at > asOf - 30 * day).length,
     };
   });
 }

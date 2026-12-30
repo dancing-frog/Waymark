@@ -5,7 +5,10 @@ import {
   uid,
   find,
   channels,
+  net,
   type Channel,
+  type Journey,
+  type JourneyTraceEntry,
   type Step,
   type Store,
   type Job,
@@ -182,8 +185,35 @@ export function triggered(db: Store, p: Profile, t: Step) {
       return !!p.count;
     case "Customer inactive":
       return p.days !== null && p.days >= Number(t.value);
-    case "Product back in stock":
+    case "Product back in stock": {
+      const recentRestock = (prod: Store["products"][number]) =>
+        (prod.stock ?? 0) > 0 &&
+        Boolean(prod.restockedAt) &&
+        db.now - prod.restockedAt! <= 7 * day;
+      if (t.value === "*") {
+        const restockedIds = new Set(
+          db.products.filter(recentRestock).map((prod) => prod.id),
+        );
+        return (
+          restockedIds.size > 0 &&
+          db.carts.some(
+            (cart) => cart.customer === p.id && restockedIds.has(cart.product),
+          )
+        );
+      }
+      const product = db.products.find((prod) => prod.id === t.value);
+      if (product) {
+        if (!recentRestock(product)) return false;
+        return (
+          db.carts.some(
+            (cart) => cart.customer === p.id && cart.product === product.id,
+          ) ||
+          p.tags.includes(product.id) ||
+          p.tags.includes(product.name)
+        );
+      }
       return p.tags.includes(t.value);
+    }
     case "Customer enters segment":
       return matches(p, find(db.segments, t.value).rule, db);
     default:
@@ -221,6 +251,7 @@ export function enroll(db: Store, input: unknown) {
       customer,
       version,
       log: [],
+      trace: [],
       done: false,
       at: db.now,
     });
@@ -239,6 +270,19 @@ export function stepJourney(db: Store, j: Job, p: Profile) {
     e = find(db.enrollments, j.enrollment!),
     steps = w.versions[e.version - 1];
   if (!w.active || e.done) return;
+  e.trace ??= [];
+  const record = (
+    nodeId: string,
+    outcome: JourneyTraceEntry["outcome"],
+    reason?: string,
+  ) => {
+    e.trace!.push({
+      node: nodeId,
+      outcome,
+      ...(reason ? { reason } : {}),
+      at: db.now,
+    });
+  };
   let cursor = j.node!;
   for (let i = 0; i < steps.length; i++) {
     const node = find(steps, cursor),
@@ -246,10 +290,13 @@ export function stepJourney(db: Store, j: Job, p: Profile) {
     let yes = true;
     const c = find(db.customers, p.id);
     let detail = "";
+    let outcome: JourneyTraceEntry["outcome"] = "entered";
+    let skipReason = "";
     switch (type) {
       case "Exit":
         e.done = true;
         e.log.push("Exit");
+        record(node.id, "exit");
         return;
       case "Wait hours":
       case "Wait until": {
@@ -266,6 +313,7 @@ export function stepJourney(db: Store, j: Job, p: Profile) {
           due,
         });
         e.log.push(type + " · " + value);
+        record(node.id, "wait", value);
         return;
       }
       case "Order completed?":
@@ -330,6 +378,8 @@ export function stepJourney(db: Store, j: Job, p: Profile) {
               : "");
         if (reason) {
           detail = " · Skipped: " + reason;
+          outcome = "skipped";
+          skipReason = reason;
           break;
         }
         const journeyKey = `${w.id}:v${e.version}:${node.id}`;
@@ -362,6 +412,8 @@ export function stepJourney(db: Store, j: Job, p: Profile) {
           )
         ) {
           detail = " · Skipped: Already sent";
+          outcome = "skipped";
+          skipReason = "Already sent";
           break;
         }
         const recipient = {
@@ -390,14 +442,227 @@ export function stepJourney(db: Store, j: Job, p: Profile) {
           `${db.seed}:${w.id}:${e.version}:${node.id}:${p.id}`,
         );
         p = find(profiles(db), p.id);
+        outcome = "sent";
         break;
       }
     }
+    if (conditions.includes(type)) outcome = yes ? "yes" : "no";
+    record(node.id, outcome, skipReason || undefined);
     e.log.push(
       type + (conditions.includes(type) ? (yes ? " · Yes" : " · No") : detail),
     );
     cursor = yes ? node.next : node.no;
   }
+}
+
+export type NodeTelemetry = {
+  nodeId: string;
+  entered: number;
+  yes: number;
+  no: number;
+  sent: number;
+  delivered: number;
+  converted: number;
+  skipped: number;
+  skipReasons: Record<string, number>;
+  topSkipReason: { reason: string; count: number } | null;
+};
+
+export function journeyTelemetry(
+  db: Store,
+  workflow: Journey,
+  versionNumber: number,
+): Record<string, NodeTelemetry> {
+  const steps = workflow.versions[versionNumber - 1] ?? [];
+  const stepById = new Map(steps.map((s) => [s.id, s]));
+  const stats = new Map<string, NodeTelemetry>(
+    steps.map((step) => [
+      step.id,
+      {
+        nodeId: step.id,
+        entered: 0,
+        yes: 0,
+        no: 0,
+        sent: 0,
+        delivered: 0,
+        converted: 0,
+        skipped: 0,
+        skipReasons: {},
+        topSkipReason: null,
+      },
+    ]),
+  );
+
+  const root = steps.find((s) => triggers.includes(s.type));
+  const versionEnrollments = db.enrollments.filter(
+    (e) => e.workflow === workflow.id && e.version === versionNumber,
+  );
+
+  for (const enrollment of versionEnrollments) {
+    if (enrollment.trace?.length) {
+      for (const entry of enrollment.trace) {
+        const nodeStat = stats.get(entry.node);
+        if (!nodeStat) continue;
+        nodeStat.entered++;
+        if (entry.outcome === "yes") nodeStat.yes++;
+        else if (entry.outcome === "no") nodeStat.no++;
+        else if (entry.outcome === "skipped") {
+          nodeStat.skipped++;
+          const reason = entry.reason || "Excluded";
+          nodeStat.skipReasons[reason] =
+            (nodeStat.skipReasons[reason] ?? 0) + 1;
+        }
+      }
+      continue;
+    }
+
+    // Legacy fallback: reconstruct node path from enrollment.log when trace is absent.
+    let cursor = root?.id;
+    for (const entry of enrollment.log) {
+      if (!cursor) break;
+      const step = stepById.get(cursor);
+      const nodeStat = stats.get(cursor);
+      if (!step || !nodeStat) break;
+      nodeStat.entered++;
+      if (conditions.includes(step.type)) {
+        const tookYes = entry.endsWith("· Yes");
+        if (tookYes) nodeStat.yes++;
+        else nodeStat.no++;
+        cursor = tookYes ? step.next : step.no;
+      } else {
+        const skipIdx = entry.indexOf("· Skipped: ");
+        if (skipIdx >= 0) {
+          nodeStat.skipped++;
+          const reason = entry.slice(skipIdx + "· Skipped: ".length).trim();
+          nodeStat.skipReasons[reason] =
+            (nodeStat.skipReasons[reason] ?? 0) + 1;
+        }
+        cursor = step.next;
+      }
+    }
+  }
+
+  const campaignByKey = new Map(
+    db.campaigns
+      .filter((c) => Boolean(c.journeyKey))
+      .map((c) => [c.journeyKey!, c]),
+  );
+  const ordersByCustomer = new Map<string, Store["orders"]>();
+  for (const order of db.orders) {
+    if (order.cancelled || net(order) <= 0) continue;
+    const list = ordersByCustomer.get(order.customer);
+    if (list) list.push(order);
+    else ordersByCustomer.set(order.customer, [order]);
+  }
+  const windowMs = db.settings.window * day;
+
+  for (const step of steps) {
+    const nodeStat = stats.get(step.id)!;
+    if (SEND_CHANNELS[step.type]) {
+      const nodeCampaign = campaignByKey.get(
+        `${workflow.id}:v${versionNumber}:${step.id}`,
+      );
+      if (nodeCampaign) {
+        const sentAtByCustomer = new Map<string, number>();
+        for (const ev of db.events) {
+          if (ev.campaign !== nodeCampaign.id) continue;
+          if (ev.kind === "Sent") {
+            nodeStat.sent++;
+            sentAtByCustomer.set(ev.customer, ev.at);
+          } else if (ev.kind === "Delivered") {
+            nodeStat.delivered++;
+          }
+        }
+        for (const [customerId, sentAt] of sentAtByCustomer) {
+          const customerOrders = ordersByCustomer.get(customerId);
+          if (
+            customerOrders?.some(
+              (o) =>
+                o.at >= sentAt &&
+                o.at <= sentAt + windowMs &&
+                o.at <= db.now,
+            )
+          ) {
+            nodeStat.converted++;
+          }
+        }
+      }
+    }
+    let top: { reason: string; count: number } | null = null;
+    for (const [reason, count] of Object.entries(nodeStat.skipReasons)) {
+      if (!top || count > top.count) top = { reason, count };
+    }
+    nodeStat.topSkipReason = top;
+  }
+
+  return Object.fromEntries(stats);
+}
+
+export type StepFieldDiff = {
+  field: "type" | "value" | "next" | "no";
+  before: string;
+  after: string;
+};
+
+export type JourneyVersionDiff = {
+  added: Step[];
+  removed: Step[];
+  modified: {
+    id: string;
+    type: string;
+    before: Step;
+    after: Step;
+    changes: StepFieldDiff[];
+  }[];
+  movedCount: number;
+  unchangedCount: number;
+};
+
+export function diffJourneyVersions(
+  prev: Step[],
+  next: Step[],
+): JourneyVersionDiff {
+  const prevById = new Map(prev.map((s) => [s.id, s]));
+  const nextById = new Map(next.map((s) => [s.id, s]));
+
+  const added: Step[] = [];
+  const removed: Step[] = [];
+  const modified: JourneyVersionDiff["modified"] = [];
+  let movedCount = 0;
+  let unchangedCount = 0;
+
+  for (const step of next) {
+    const old = prevById.get(step.id);
+    if (!old) {
+      added.push(step);
+      continue;
+    }
+    const changes: StepFieldDiff[] = [];
+    for (const field of ["type", "value", "next", "no"] as const) {
+      if (old[field] !== step[field]) {
+        changes.push({ field, before: old[field], after: step[field] });
+      }
+    }
+    if (changes.length) {
+      modified.push({
+        id: step.id,
+        type: step.type,
+        before: old,
+        after: step,
+        changes,
+      });
+    } else if (old.x !== step.x || old.y !== step.y) {
+      movedCount++;
+    } else {
+      unchangedCount++;
+    }
+  }
+
+  for (const step of prev) {
+    if (!nextById.has(step.id)) removed.push(step);
+  }
+
+  return { added, removed, modified, movedCount, unchangedCount };
 }
 export function presets(db: Store, id: () => string) {
   function flow(name: string, lines: string[]) {

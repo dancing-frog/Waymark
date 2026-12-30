@@ -24,11 +24,11 @@ function parseZonedDate(value: string, zone: string) {
   return parsed;
 }
 
-export function matches(c: Profile, r: Rule, db: Store): boolean {
+export function matches(c: Profile, r: Rule, db: Store, asOf = db.now): boolean {
   if ("rules" in r)
     return r.join === "AND"
-      ? r.rules.every((v) => matches(c, v, db))
-      : r.rules.some((v) => matches(c, v, db));
+      ? r.rules.every((v) => matches(c, v, db, asOf))
+      : r.rules.some((v) => matches(c, v, db, asOf));
   const raw = {
     "Total orders": c.count,
     "Lifetime spending": c.spend / 100,
@@ -91,7 +91,7 @@ export function matches(c: Profile, r: Rule, db: Store): boolean {
     case "Less than or equal":
       return n <= target;
     case "Within last N days":
-      return n <= db.now && n >= db.now - Number(v) * day;
+      return n <= asOf && n >= asOf - Number(v) * day;
   }
 }
 const dates = [
