@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { z } from "zod";
 import { seed } from "../src/lib/seed";
 import { profiles, preference } from "../src/lib/customers";
 import { matches, exclusion, quiet, audience, deleteSegment, saveSegment } from "../src/lib/segments";
@@ -11,6 +12,16 @@ import { propose } from "../src/lib/copilot";
 import { render, validBody, deleteDraft, deleteTemplate, saveDraft } from "../src/lib/templates";
 import { check, enroll, saveJourney, deleteJourney } from "../src/lib/journeys";
 import { health } from "../src/lib/insights";
+import {
+  escapeLikePattern,
+  mapApiError,
+  readResource,
+  resolveMutation,
+  verifyBearerSecret,
+} from "../src/lib/api";
+import { generate } from "../src/lib/ai";
+import { parseSnapshot } from "../src/lib/storage";
+import { autoLayoutSteps } from "../src/components/journeys/layout";
 const db = seed(),
   people = profiles(db),
   p = people.find((c) => c.open && !exclusion(db, c, "WhatsApp"))!,
@@ -695,5 +706,143 @@ describe("phase 2 product capabilities", () => {
     flow.active = false;
     deleteJourney(state, flow.id);
     expect(state.workflows.some((w) => w.id === flow.id)).toBe(false);
+  });
+});
+
+describe("phase 3 api, security, layout, and snapshot helpers", () => {
+  it("verifies bearer secrets in constant time and escapes ILIKE wildcards", () => {
+    expect(verifyBearerSecret("Bearer s3cr3t", "s3cr3t")).toBe(true);
+    expect(verifyBearerSecret("Bearer wrong", "s3cr3t")).toBe(false);
+    expect(verifyBearerSecret("s3cr3t", "s3cr3t")).toBe(false);
+    expect(verifyBearerSecret(null, "s3cr3t")).toBe(false);
+    expect(verifyBearerSecret("Bearer s3cr3t", undefined)).toBe(false);
+    expect(escapeLikePattern("50%_off\\test")).toBe("50\\%\\_off\\\\test");
+  });
+
+  it("maps API errors to accurate HTTP status codes", () => {
+    const zodErr = z.string().min(5).safeParse("x");
+    expect(zodErr.success).toBe(false);
+    if (!zodErr.success) {
+      expect(mapApiError(zodErr.error)).toEqual({
+        status: 400,
+        message: "Invalid request data",
+        log: false,
+      });
+    }
+    expect(mapApiError(Error("Permission denied")).status).toBe(403);
+    expect(
+      mapApiError(Error("Record not found in this workspace")).status,
+    ).toBe(404);
+    expect(
+      mapApiError(Error("Workspace changed. Reload and retry.")).status,
+    ).toBe(409);
+    expect(
+      mapApiError(Error("Segment is referenced by an active or draft campaign"))
+        .status,
+    ).toBe(400);
+    expect(mapApiError(Error("ECONNREFUSED"))).toMatchObject({
+      status: 500,
+      log: true,
+    });
+  });
+
+  it("serves analytics sub-routes and resolves DELETE/transition mutations", async () => {
+    const revenue = readResource(db, "analytics", "revenue", 0) as Record<
+      string,
+      unknown
+    >;
+    expect(revenue).toHaveProperty("trend");
+    expect(revenue).toHaveProperty("revenue");
+    expect(revenue).not.toHaveProperty("comparison");
+
+    const segmentStats = readResource(db, "analytics", "segments", 0) as {
+      id: string;
+      customers: number;
+    }[];
+    expect(segmentStats.length).toBe(db.segments.length);
+    expect(segmentStats[0]).toHaveProperty("customers");
+
+    const del = await resolveMutation(
+      "DELETE",
+      "segments",
+      db.segments[0].id,
+      undefined,
+      {},
+      async () => db,
+    );
+    expect(del).toEqual({
+      kind: "command",
+      command: { type: "deleteSegment", input: db.segments[0].id },
+    });
+
+    const unconfirmed = await resolveMutation(
+      "POST",
+      "workspace",
+      undefined,
+      undefined,
+      { type: "launch", confirm: false },
+      async () => db,
+    );
+    expect(unconfirmed.kind).toBe("response");
+    if (unconfirmed.kind === "response")
+      expect(unconfirmed.response.status).toBe(400);
+
+    const archive = await resolveMutation(
+      "POST",
+      "campaigns",
+      db.campaigns[0].id,
+      "archive",
+      {},
+      async () => db,
+    );
+    expect(archive).toEqual({
+      kind: "command",
+      command: {
+        type: "transition",
+        input: { campaign: db.campaigns[0].id, status: "Archived" },
+      },
+    });
+  });
+
+  it("auto-layouts branching journey steps into distinct vertical layers without overlap", () => {
+    const laidOut = autoLayoutSteps(db.workflows[0].versions[0]);
+    const triggerStep = laidOut[0];
+    const exitStep = laidOut.at(-1)!;
+    expect(triggerStep.y).toBe(0);
+    expect(exitStep.y).toBeGreaterThan(triggerStep.y);
+    const coords = new Set(laidOut.map((step) => `${step.x},${step.y}`));
+    expect(coords.size).toBe(laidOut.length);
+  });
+
+  it("guards AI generation against disabled provider or PII and validates workspace snapshots", async () => {
+    await expect(generate("campaign", "Recover carts")).rejects.toThrow(
+      "Provider disabled",
+    );
+    const prevEnv = {
+      DATA_MODE: process.env.DATA_MODE,
+      AI_PROVIDER: process.env.AI_PROVIDER,
+      GROQ_API_KEY: process.env.GROQ_API_KEY,
+    };
+    try {
+      process.env.DATA_MODE = "postgres";
+      process.env.AI_PROVIDER = "groq";
+      process.env.GROQ_API_KEY = "test-key";
+      await expect(
+        generate("campaign", "Email user@example.com about cart"),
+      ).rejects.toThrow("Remove contact details");
+      await expect(
+        generate("campaign", "Call +91 98765 43210 now"),
+      ).rejects.toThrow("Remove contact details");
+    } finally {
+      if (prevEnv.DATA_MODE === undefined) delete process.env.DATA_MODE;
+      else process.env.DATA_MODE = prevEnv.DATA_MODE;
+      if (prevEnv.AI_PROVIDER === undefined) delete process.env.AI_PROVIDER;
+      else process.env.AI_PROVIDER = prevEnv.AI_PROVIDER;
+      if (prevEnv.GROQ_API_KEY === undefined) delete process.env.GROQ_API_KEY;
+      else process.env.GROQ_API_KEY = prevEnv.GROQ_API_KEY;
+    }
+
+    expect(parseSnapshot(db).workspace).toBe(db.workspace);
+    expect(() => parseSnapshot({ invalid: true })).toThrow();
   });
 });

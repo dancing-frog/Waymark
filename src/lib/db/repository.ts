@@ -19,7 +19,30 @@ export function connect() {
   });
   return { client, db: drizzle(client) };
 }
+
 type Database = ReturnType<typeof connect>["db"];
+
+const globalPool = globalThis as typeof globalThis & {
+  __waymarkPgPool?: { url: string; db: Database };
+};
+
+// Reuse one pooled connection across Vercel Fluid Compute invocations.
+export function pool(): Database {
+  const url = process.env.DATABASE_URL;
+  if (!url) throw Error("Database unavailable");
+  if (globalPool.__waymarkPgPool?.url === url) {
+    return globalPool.__waymarkPgPool.db;
+  }
+  const client = postgres(url, {
+    prepare: false,
+    max: 10,
+    idle_timeout: 20,
+    connect_timeout: 6,
+  });
+  const db = drizzle(client);
+  globalPool.__waymarkPgPool = { url, db };
+  return db;
+}
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 const keys = [
   "customers",
