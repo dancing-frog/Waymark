@@ -16,6 +16,7 @@
   "dependencies": {
     "@ai-sdk/groq": "^4.0.102",
     "@neon/auth": "0.9.0",
+    "@vercel/analytics": "^2.0.1",
     "@vercel/functions": "^4.0.9",
     "@xyflow/react": "^13.1.0",
     "ai": "^7.1.20",
