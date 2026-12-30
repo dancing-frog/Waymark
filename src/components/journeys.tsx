@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ReactFlow,
@@ -8,15 +8,18 @@ import {
   MiniMap,
   type Node,
   type Edge,
+  type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { type Step, type Journey, uid } from "@/lib/model";
+import { channels, type Step, type Journey, uid } from "@/lib/model";
 import {
   check,
   types,
   triggers,
   conditions,
   needsValue,
+  channelConditions,
+  resolveStepChannel,
   triggered,
 } from "@/lib/journeys";
 import { useWorkspace } from "./context";
@@ -126,6 +129,7 @@ function Editor({ workflow: w }: { workflow: Journey }) {
     [selected, setSelected] = useState(steps[0].id),
     [type, setType] = useState(types[0]),
     [customer, setCustomer] = useState(""),
+    [flowInstance, setFlowInstance] = useState<ReactFlowInstance | null>(null),
     s = steps.find((x) => x.id === selected);
 
   const nodes: Node[] = steps.map((x) => ({
@@ -192,15 +196,22 @@ function Editor({ workflow: w }: { workflow: Journey }) {
         active ? "Journey activated" : "Version saved",
       );
     } catch (e) {
-      notify(String(e));
+      notify(e instanceof Error ? e.message : "Validation failed");
     }
   }
 
-  const trigger = w.versions.at(-1)!.find((x) => triggers.includes(x.type)),
-    eligible =
+  const trigger = w.versions.at(-1)!.find((x) => triggers.includes(x.type));
+  const eligible = useMemo(
+    () =>
       w.active && trigger
         ? people.filter((p) => triggered(db, p, trigger))
-        : [];
+        : [],
+    [w.active, trigger, people, db],
+  );
+  const peopleById = useMemo(
+    () => new Map(people.map((person) => [person.id, person])),
+    [people],
+  );
 
   return (
     <>
@@ -253,14 +264,24 @@ function Editor({ workflow: w }: { workflow: Journey }) {
         <div className="h-[490px] bg-[#f6f1e9] rounded-xl border border-[#e3dbd0] overflow-hidden">
           <ReactFlow
             fitView
+            onInit={setFlowInstance}
             nodes={nodes}
             edges={edges}
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault();
               const t = e.dataTransfer.getData("text/plain");
-              if (types.includes(t))
-                addNode(t, e.nativeEvent.offsetX, e.nativeEvent.offsetY);
+              if (types.includes(t)) {
+                const pos = flowInstance?.screenToFlowPosition({
+                  x: e.clientX,
+                  y: e.clientY,
+                });
+                addNode(
+                  t,
+                  pos?.x ?? e.nativeEvent.offsetX,
+                  pos?.y ?? e.nativeEvent.offsetY,
+                );
+              }
             }}
             onNodeClick={(_, n) => setSelected(n.id)}
             onNodesChange={(changes) => {
@@ -363,6 +384,14 @@ function Editor({ workflow: w }: { workflow: Journey }) {
                 Delete node
               </Button>
             </div>
+            {(channelConditions as readonly string[]).includes(s.type) && (
+              <Select
+                label="Channel"
+                options={channels}
+                value={resolveStepChannel(s.value)}
+                onChange={(channel) => patch({ value: channel })}
+              />
+            )}
             {needsValue.includes(s.type) && (
               <label>
                 Configuration · {s.type}{" "}
@@ -447,8 +476,7 @@ function Editor({ workflow: w }: { workflow: Journey }) {
                 className="surface-warm p-3.5 text-xs mono text-[#1c1917]"
                 key={e.id}
               >
-                v{e.version} ·{" "}
-                {people.find((p) => p.id === e.customer)?.name} ·{" "}
+                v{e.version} · {peopleById.get(e.customer)?.name} ·{" "}
                 {e.log.join(" → ")} · {e.done ? "Finished" : "Waiting"}
               </div>
             ))}

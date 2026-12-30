@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useState, useEffect, type ReactNode } from "react";
+import { useState, useEffect, useMemo, type ReactNode } from "react";
 import { Search, ChevronLeft, ChevronRight, ArrowUpDown } from "lucide-react";
 import { Button } from "./button";
 
@@ -133,22 +133,23 @@ export function Table<T>({
     return () => clearTimeout(timer);
   }, [query]);
 
-  const rows = items.filter(
-    (item) =>
-      !debouncedQuery ||
-      search?.(item).toLowerCase().includes(debouncedQuery.toLowerCase()),
-  );
-
-  if (sortColumn && columns[sortColumn]) {
-    rows.sort(
-      (a, b) =>
-        String(columns[sortColumn](a)).localeCompare(
-          String(columns[sortColumn](b)),
-          undefined,
-          { numeric: true },
-        ) * (descending ? -1 : 1),
+  const rows = useMemo(() => {
+    const queryLower = debouncedQuery.toLowerCase();
+    const filtered = items.filter(
+      (item) =>
+        !queryLower || search?.(item).toLowerCase().includes(queryLower),
     );
-  }
+    if (sortColumn && columns[sortColumn]) {
+      const sortFn = columns[sortColumn];
+      return filtered.toSorted(
+        (a, b) =>
+          String(sortFn(a)).localeCompare(String(sortFn(b)), undefined, {
+            numeric: true,
+          }) * (descending ? -1 : 1),
+      );
+    }
+    return filtered;
+  }, [items, debouncedQuery, search, sortColumn, descending, columns]);
 
   const currentPage = Math.min(
     page,

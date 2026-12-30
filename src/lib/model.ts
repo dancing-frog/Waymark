@@ -119,6 +119,7 @@ export type Campaign = Draft & {
   approved: boolean;
   created: number;
   aiCost: number;
+  journeyKey?: string;
 };
 export const preferences = z.object({
   name: text,
@@ -320,8 +321,17 @@ export function hash(s: string) {
   n = Math.imul(n ^ (n >>> 16), 0x45d9f3b);
   return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
 }
+const CURRENCY_LOCALES: Record<Settings["currency"], string> = {
+  INR: "en-IN",
+  USD: "en-US",
+  EUR: "en-IE",
+  GBP: "en-GB",
+};
+
 export function money(value: number, currency = "INR") {
-  return (value / 100).toLocaleString("en-IN", {
+  const locale =
+    CURRENCY_LOCALES[currency as Settings["currency"]] ?? "en-US";
+  return (value / 100).toLocaleString(locale, {
     style: "currency",
     currency,
     minimumFractionDigits: 0,

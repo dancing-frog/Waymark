@@ -1,6 +1,6 @@
 "use client";
 import { Clock, Execution } from "./clock";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
@@ -36,6 +36,16 @@ export function Campaigns({ id }: { id?: string }) {
     c = db.campaigns.find((x) => x.id === id),
     router = useRouter();
 
+  const recipientCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const recipient of db.recipients)
+      counts.set(
+        recipient.campaign,
+        (counts.get(recipient.campaign) ?? 0) + 1,
+      );
+    return counts;
+  }, [db.recipients]);
+
   async function duplicate(campaign: Campaign) {
     const copyId = uid();
     if (
@@ -68,10 +78,7 @@ export function Campaigns({ id }: { id?: string }) {
           title={c.status}
           extra={<span className={campaignStatusBadge(c.status)}>{c.status}</span>}
         >
-          <p className="text-sm">
-            {c.channel} · {c.objective} · {when(c.start, true)}
-          </p>
-          <div className="cols mt-4">
+          <div className="cols">
             <Message d={c} channel={c.channel} body={c.a} />
             {c.experiment && <Message d={c} channel={c.channel} body={c.b} />}
           </div>
@@ -110,8 +117,7 @@ export function Campaigns({ id }: { id?: string }) {
             Channel: (x) => x.channel,
             Objective: (x) => x.objective,
             Schedule: (x) => when(x.start, true),
-            Recipients: (x) =>
-              db.recipients.filter((t) => t.campaign === x.id).length,
+            Recipients: (x) => recipientCounts.get(x.id) ?? 0,
             Action: (x) => (
               <button className="link text-xs" onClick={() => duplicate(x)}>
                 Duplicate

@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Plus, Trash2 } from "lucide-react";
@@ -135,12 +135,9 @@ export function Preview({
   d?: Draft;
 }) {
   const { db, people, cash } = useWorkspace();
-  const { matching, eligible, reasons, cost } = audience(
-    db,
-    people,
-    rule,
-    channel,
-    d,
+  const { matching, eligible, reasons, cost } = useMemo(
+    () => audience(db, people, rule, channel, d),
+    [db, people, rule, channel, d],
   );
 
   return (
@@ -192,6 +189,16 @@ export function Segments({ id }: { id?: string }) {
     [rule, setRule] = useState(grouped(s?.rule ?? emptyRule())),
     [channel, setChannel] = useState<Channel>("WhatsApp");
 
+  const matchCounts = useMemo(() => {
+    if (id) return new Map<string, number>();
+    return new Map(
+      db.segments.map((seg) => [
+        seg.id,
+        people.filter((c) => matches(c, seg.rule, db)).length,
+      ]),
+    );
+  }, [id, db, people]);
+
   if (!id)
     return (
       <>
@@ -217,8 +224,7 @@ export function Segments({ id }: { id?: string }) {
                   {seg.name}
                 </Link>
               ),
-              Matching: (seg) =>
-                people.filter((c) => matches(c, seg.rule, db)).length,
+              Matching: (seg) => matchCounts.get(seg.id) ?? 0,
               Campaign: (seg) => (
                 <Action
                   secondary

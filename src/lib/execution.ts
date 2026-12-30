@@ -16,6 +16,11 @@ import {
 import { profiles, type Profile } from "./customers";
 import { audience, exclusion, matches } from "./segments";
 import { checkOffer, render, saveDraft } from "./templates";
+const DEFAULT_JOB_BATCH_SIZE = 50;
+const DEFAULT_MAX_JOB_ATTEMPTS = 3;
+const CLAIM_EXPIRY_MS = hour / 4;
+const MAX_ADVANCE_HOURS = 2160;
+
 export function assign(d: Draft, customer: string): Arm {
   const p = hash(d.id + customer) * 100;
   return !d.experiment
@@ -27,8 +32,7 @@ export function assign(d: Draft, customer: string): Arm {
         : "B";
 }
 export function launch(db: Store, input: unknown) {
-  saveDraft(db, input);
-  const c = db.campaigns[0];
+  const c = saveDraft(db, input);
   checkOffer(c);
   if (c.start && c.start < db.now)
     throw Error("Choose a future date or clear the schedule");
@@ -112,7 +116,11 @@ function dispatch(db: Store, j: Job, p: Profile) {
   const offer = !c.experiment || r.arm === "B" ? c.discount : 0;
   simulatePurchase(db, p, r, { delivered, clicked }, key, offer);
 }
-export function processDue(db: Store, limit = 50, maxAttempts = 3) {
+export function processDue(
+  db: Store,
+  limit = DEFAULT_JOB_BATCH_SIZE,
+  maxAttempts = DEFAULT_MAX_JOB_ATTEMPTS,
+) {
   if (db.paused) return 0;
   const active = db.campaigns.filter(
     (c) =>
@@ -123,7 +131,7 @@ export function processDue(db: Store, limit = 50, maxAttempts = 3) {
   const ready = new Set(active.map((c) => c.id));
   for (const c of active) c.status = "Running";
   for (const j of db.jobs)
-    if (j.status === "Claimed" && (j.claim ?? 0) <= db.now - hour / 4)
+    if (j.status === "Claimed" && (j.claim ?? 0) <= db.now - CLAIM_EXPIRY_MS)
       j.status = j.attempts >= maxAttempts ? "Failed" : "Pending";
   const jobs = db.jobs
     .filter(
@@ -172,7 +180,7 @@ export function processDue(db: Store, limit = 50, maxAttempts = 3) {
 export function simulate(db: Store, input: unknown) {
   const { hours, paused } = z
     .object({
-      hours: z.number().int().min(0).max(2160).default(0),
+      hours: z.number().int().min(0).max(MAX_ADVANCE_HOURS).default(0),
       paused: z.boolean().optional(),
     })
     .parse(input ?? {});
@@ -184,7 +192,7 @@ export function simulate(db: Store, input: unknown) {
   }
   // Visit scheduled instants in order so a large time jump does not skip waits or send during a different hour.
   const target = db.now + hours * hour;
-  let remaining = 50;
+  let remaining = DEFAULT_JOB_BATCH_SIZE;
   while (remaining > 0) {
     const next = db.jobs.reduce((min, j) => {
       if (j.status !== "Pending" || j.due > target) return min;

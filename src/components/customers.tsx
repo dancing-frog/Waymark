@@ -1,7 +1,7 @@
 "use client";
 import { matches } from "@/lib/segments";
 import Link from "next/link";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { categories, strategies, type Profile } from "@/lib/customers";
 import { channels, find } from "@/lib/model";
 import { Panel, Select, Table, Action } from "./ui/common";
@@ -22,27 +22,60 @@ export function Customers({ id }: { id?: string }) {
     [channel, setChannel] = useState("Any consent"),
     [sort, setSort] = useState("Recent activity");
 
+  const rows = useMemo(
+    () =>
+      people
+        .filter(
+          (c) =>
+            (stage === "All customers" || c.stage === stage) &&
+            (channel === "Any consent" ||
+              (channel === "No consent"
+                ? !c.consent.length
+                : c.consent.some((x) => x === channel))),
+        )
+        .sort((a, b) =>
+          sort === "Recent activity"
+            ? b.active - a.active
+            : sort === "Highest spend"
+              ? b.spend - a.spend
+              : b.count - a.count,
+        ),
+    [people, stage, channel, sort],
+  );
+
+  const rfmRows = useMemo(() => {
+    const byStage = new Map<string, Profile[]>();
+    const priorCounts = new Map<string, number>();
+    for (const person of people) {
+      const bucket = byStage.get(person.stage);
+      if (bucket) bucket.push(person);
+      else byStage.set(person.stage, [person]);
+      priorCounts.set(person.prior, (priorCounts.get(person.prior) ?? 0) + 1);
+    }
+    return categories.map((name, i) => {
+      const list = byStage.get(name) ?? [];
+      let revenue = 0,
+        frequencySum = 0;
+      for (const person of list) {
+        revenue += person.monetary;
+        frequencySum += person.frequency;
+      }
+      return {
+        name,
+        i,
+        count: list.length,
+        movement: list.length - (priorCounts.get(name) ?? 0),
+        revenue,
+        aov: revenue / (frequencySum || 1),
+        frequency: (frequencySum / (list.length || 1)).toFixed(2),
+      };
+    });
+  }, [people]);
+
   if (id) {
     const customer = people.find((p) => p.id === id);
     return customer ? <Customer c={customer} /> : <p>Customer not found</p>;
   }
-
-  const rows = people
-    .filter(
-      (c) =>
-        (stage === "All customers" || c.stage === stage) &&
-        (channel === "Any consent" ||
-          (channel === "No consent"
-            ? !c.consent.length
-            : c.consent.some((x) => x === channel))),
-    )
-    .sort((a, b) =>
-      sort === "Recent activity"
-        ? b.active - a.active
-        : sort === "Highest spend"
-          ? b.spend - a.spend
-          : b.count - a.count,
-    );
 
   return (
     <>
@@ -110,11 +143,7 @@ export function Customers({ id }: { id?: string }) {
           membership with 30 days ago.
         </p>
         <Table
-          items={categories.map((name, i) => ({
-            name,
-            i,
-            list: people.filter((c) => c.stage === name),
-          }))}
+          items={rfmRows}
           columns={{
             Stage: (r) => (
               <span
@@ -136,20 +165,11 @@ export function Customers({ id }: { id?: string }) {
                 {r.name}
               </span>
             ),
-            Customers: (r) => r.list.length,
-            Movement: (r) =>
-              r.list.length - people.filter((c) => c.prior === r.name).length,
-            Revenue: (r) => cash(r.list.reduce((v, c) => v + c.monetary, 0)),
-            AOV: (r) =>
-              cash(
-                r.list.reduce((v, c) => v + c.monetary, 0) /
-                  (r.list.reduce((v, c) => v + c.frequency, 0) || 1),
-              ),
-            Frequency: (r) =>
-              (
-                r.list.reduce((v, c) => v + c.frequency, 0) /
-                (r.list.length || 1)
-              ).toFixed(2),
+            Customers: (r) => r.count,
+            Movement: (r) => r.movement,
+            Revenue: (r) => cash(r.revenue),
+            AOV: (r) => cash(r.aov),
+            Frequency: (r) => r.frequency,
             Strategy: (r) => strategies[r.i],
             Action: (r) => (
               <Link
@@ -172,6 +192,36 @@ function Customer({ c }: { c: Profile }) {
   const { db, when, cash, save } = useWorkspace();
   const updateCustomer = (fields: object) =>
     save("customer", { id: c.id, ...fields }, "Preferences updated");
+  const memberSegments = useMemo(
+    () => db.segments.filter((s) => matches(c, s.rule, db)),
+    [db, c],
+  );
+  const customerCarts = useMemo(
+    () =>
+      db.carts
+        .filter((cart) => cart.customer === c.id)
+        .sort((a, b) => b.at - a.at),
+    [db.carts, c.id],
+  );
+  const timeline = useMemo(
+    () =>
+      [
+        ...c.history.map((h) => ({
+          at: h.at,
+          event: `${h.channel} · ${h.allowed ? "Granted" : "Declined"} · ${h.source}`,
+        })),
+        ...c.events.map((e) => ({
+          at: e.at,
+          event: `${db.campaigns.find((x) => x.id === e.campaign)?.name ?? "Journey"} · ${e.kind}`,
+        })),
+        ...c.orders.map((o) => ({
+          at: o.at,
+          event: "Order · " + cash(o.gross),
+        })),
+        { at: c.joined, event: "Registered" },
+      ].sort((a, b) => b.at - a.at),
+    [c, db.campaigns, cash],
+  );
 
   return (
     <>
@@ -269,16 +319,12 @@ function Customer({ c }: { c: Profile }) {
 
       <Panel title="Segments">
         <div className="row">
-          {db.segments
-            .filter((s) => matches(c, s.rule, db))
-            .map((s) => (
-              <span key={s.id} className="badge badge-neutral">
-                {s.name}
-              </span>
-            ))}
-          {!db.segments.some((s) => matches(c, s.rule, db)) && (
-            <p>No memberships</p>
-          )}
+          {memberSegments.map((s) => (
+            <span key={s.id} className="badge badge-neutral">
+              {s.name}
+            </span>
+          ))}
+          {!memberSegments.length && <p>No memberships</p>}
         </div>
       </Panel>
 
@@ -298,30 +344,25 @@ function Customer({ c }: { c: Profile }) {
       </Panel>
 
       <Panel title="Abandoned carts">
-        <p className="text-sm">
-          {c.cart
-            ? `${when(c.cart.at)} · ${c.product?.name} · ${cash(c.cart.gross)} · ${c.open ? "Open" : "Purchased since"}`
-            : "No carts"}
-        </p>
+        {customerCarts.length ? (
+          <Table
+            items={customerCarts}
+            columns={{
+              Date: (cart) => when(cart.at),
+              Product: (cart) => find(db.products, cart.product).name,
+              Value: (cart) => cash(cart.gross),
+              Status: (cart) =>
+                !c.last || cart.at > c.last ? "Open" : "Purchased since",
+            }}
+          />
+        ) : (
+          <p className="text-sm">No carts</p>
+        )}
       </Panel>
 
       <Panel title="Activity & consent history">
         <Table
-          items={[
-            ...c.history.map((h) => ({
-              at: h.at,
-              event: `${h.channel} · ${h.allowed ? "Granted" : "Declined"} · ${h.source}`,
-            })),
-            ...c.events.map((e) => ({
-              at: e.at,
-              event: `${db.campaigns.find((x) => x.id === e.campaign)?.name ?? "Journey"} · ${e.kind}`,
-            })),
-            ...c.orders.map((o) => ({
-              at: o.at,
-              event: "Order · " + cash(o.gross),
-            })),
-            { at: c.joined, event: "Registered" },
-          ].sort((a, b) => b.at - a.at)}
+          items={timeline}
           columns={{ Time: (t) => when(t.at, true), Event: (t) => t.event }}
         />
       </Panel>

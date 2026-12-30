@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import { health, evidence } from "@/lib/insights";
 import { useWorkspace } from "./context";
@@ -19,11 +19,23 @@ function healthBadge(status: string) {
 }
 
 export function Insights() {
-  const { db, people, when, save, groq, api, notify } = useWorkspace(),
-    [view, setView] = useState("Open"),
-    [summary, showSummary] = useState(""),
-    items = evidence(db, people),
-    rows = items.filter((i) => (db.insights[i.title] || "Open") === view);
+  const { db, people, when, save, groq, api, notify } = useWorkspace();
+  const [view, setView] = useState("Open");
+  const [summary, showSummary] = useState("");
+  const { items, healthRows } = useMemo(
+    () => ({
+      items: evidence(db, people),
+      healthRows: people.map((customer) => {
+        const [status, recommendation] = health(db, customer);
+        return { customer, status, recommendation };
+      }),
+    }),
+    [db, people],
+  );
+  const rows = useMemo(
+    () => items.filter((i) => (db.insights[i.title] || "Open") === view),
+    [items, db.insights, view],
+  );
 
   return (
     <>
@@ -148,22 +160,24 @@ export function Insights() {
           declining reads, overlapping campaigns and recent opt-outs.
         </p>
         <Table
-          items={people}
-          search={(c) => c.name + health(db, c)[0]}
+          items={healthRows}
+          search={(row) => row.customer.name + " " + row.status}
           columns={{
-            Customer: (c) => (
-              <Link className="link" href={"/dashboard/customers/" + c.id}>
-                {c.name}
+            Customer: (row) => (
+              <Link
+                className="link"
+                href={"/dashboard/customers/" + row.customer.id}
+              >
+                {row.customer.name}
               </Link>
             ),
-            Status: (c) => {
-              const label = health(db, c)[0];
-              return <span className={healthBadge(label)}>{label}</span>;
-            },
-            "7 days": (c) => c.week,
-            "30 days": (c) => c.month,
-            Engaged: (c) => when(c.interaction?.at),
-            Recommendation: (c) => health(db, c)[1],
+            Status: (row) => (
+              <span className={healthBadge(row.status)}>{row.status}</span>
+            ),
+            "7 days": (row) => row.customer.week,
+            "30 days": (row) => row.customer.month,
+            Engaged: (row) => when(row.customer.interaction?.at),
+            Recommendation: (row) => row.recommendation,
           }}
         />
       </Panel>

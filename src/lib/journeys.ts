@@ -4,6 +4,8 @@ import {
   text,
   uid,
   find,
+  channels,
+  type Channel,
   type Step,
   type Store,
   type Job,
@@ -38,6 +40,7 @@ export const conditions = [
 export const actions = [
   "Send WhatsApp",
   "Send email",
+  "Send SMS",
   "Apply tag",
   "Remove tag",
   "Create reminder",
@@ -46,6 +49,21 @@ export const actions = [
   "Wait until",
   "Exit",
 ];
+const SEND_CHANNELS: Record<string, Channel> = {
+  "Send WhatsApp": "WhatsApp",
+  "Send email": "Email",
+  "Send SMS": "SMS",
+};
+export const channelConditions = [
+  "Customer eligible?",
+  "Customer opted out?",
+] as const;
+export function resolveStepChannel(value: string): Channel {
+  const trimmed = value.trim();
+  return channels.includes(trimmed as Channel)
+    ? (trimmed as Channel)
+    : "WhatsApp";
+}
 export const types = [...triggers, ...conditions, ...actions];
 export const needsValue = [
   "Customer inactive",
@@ -89,6 +107,12 @@ export function check(steps: Step[], db: Store) {
     stack.add(id);
     if (needsValue.includes(type) && !value.trim())
       throw Error("Configure " + type);
+    if (
+      (channelConditions as readonly string[]).includes(type) &&
+      value.trim() &&
+      !channels.includes(value.trim() as Channel)
+    )
+      throw Error("Choose WhatsApp, Email, or SMS");
     if (type.includes("segment")) find(db.segments, value);
     if (type === "Wait until" && !Number.isFinite(Date.parse(value)))
       throw Error("Enter an ISO date and time");
@@ -125,12 +149,17 @@ export function saveJourney(db: Store, input: unknown) {
   const w = schema.parse(input);
   if (w.active) check(w.steps, db);
   const old = db.workflows.find((x) => x.id === w.id);
+  const latestSteps = old?.versions.at(-1);
+  const stepsChanged =
+    !latestSteps || JSON.stringify(latestSteps) !== JSON.stringify(w.steps);
   db.workflows = [
     {
       id: w.id,
       name: w.name,
       active: w.active,
-      versions: [...(old?.versions ?? []), w.steps],
+      versions: stepsChanged
+        ? [...(old?.versions ?? []), w.steps]
+        : old!.versions,
     },
     ...db.workflows.filter((x) => x.id !== w.id),
   ];
@@ -243,7 +272,7 @@ export function stepJourney(db: Store, j: Job, p: Profile) {
               : e.at);
         break;
       case "Customer eligible?":
-        yes = !exclusion(db, p, "WhatsApp");
+        yes = !exclusion(db, p, resolveStepChannel(value));
         break;
       case "Customer clicked?":
         yes = p.events.some((x) => x.kind === "Clicked" && x.at >= e.at);
@@ -252,7 +281,7 @@ export function stepJourney(db: Store, j: Job, p: Profile) {
         yes = p.open && p.cart!.gross > Number(value) * 100;
         break;
       case "Customer opted out?":
-        yes = p.suppressed || !p.consent.includes("WhatsApp");
+        yes = p.suppressed || !p.consent.includes(resolveStepChannel(value));
         break;
       case "Customer belongs to segment?":
         yes = matches(p, find(db.segments, value).rule, db);
@@ -283,8 +312,9 @@ export function stepJourney(db: Store, j: Job, p: Profile) {
         });
         break;
       case "Send WhatsApp":
-      case "Send email": {
-        const channel = type === "Send email" ? "Email" : "WhatsApp",
+      case "Send email":
+      case "Send SMS": {
+        const channel = SEND_CHANNELS[type],
           reason =
             exclusion(db, p, channel) ||
             (steps.some((x) => x.type === "Cart abandoned") && !p.open
@@ -294,34 +324,52 @@ export function stepJourney(db: Store, j: Job, p: Profile) {
           detail = " · Skipped: " + reason;
           break;
         }
-        const campaign = uid(),
-          r = {
-            id: uid(),
-            campaign,
-            customer: p.id,
-            arm: e.arm ?? ("A" as const),
-            at: db.now,
-            message: "",
-            cost: 0,
-            reason: "",
+        const journeyKey = `${w.id}:v${e.version}:${node.id}`;
+        let nodeCampaign = db.campaigns.find(
+          (item) => item.journeyKey === journeyKey,
+        );
+        if (!nodeCampaign) {
+          const campaignId = uid();
+          nodeCampaign = {
+            ...draft(db.settings, campaignId),
+            name: `${w.name} · v${e.version} · ${type}`,
+            objective: "Customer retention",
+            channel,
+            a: value,
+            experiment: false,
+            approved: true,
+            status: "Completed",
+            created: db.now,
+            start: db.now,
+            aiCost: 0,
+            journeyKey,
           };
-        db.campaigns.unshift({
-          ...draft(db.settings, campaign),
-          name: w.name + " · " + type,
-          objective: "Customer retention",
-          channel,
-          a: value,
-          experiment: false,
-          approved: true,
-          status: "Completed",
-          created: db.now,
-          start: db.now,
-          aiCost: 0,
-        });
-        db.recipients.push(r);
+          db.campaigns.unshift(nodeCampaign);
+        }
+        if (
+          db.recipients.some(
+            (existing) =>
+              existing.campaign === nodeCampaign.id &&
+              existing.customer === p.id,
+          )
+        ) {
+          detail = " · Skipped: Already sent";
+          break;
+        }
+        const recipient = {
+          id: uid(),
+          campaign: nodeCampaign.id,
+          customer: p.id,
+          arm: e.arm ?? ("A" as const),
+          at: db.now,
+          message: "",
+          cost: 0,
+          reason: "",
+        };
+        db.recipients.push(recipient);
         const result = simulation.send(
           db,
-          r,
+          recipient,
           channel,
           render(value, p, db),
           w.id + e.version + node.id,
@@ -329,7 +377,7 @@ export function stepJourney(db: Store, j: Job, p: Profile) {
         simulatePurchase(
           db,
           p,
-          r,
+          recipient,
           result,
           `${db.seed}:${w.id}:${e.version}:${node.id}:${p.id}`,
         );

@@ -3,6 +3,7 @@ import {
   money,
   type Store,
   type Draft,
+  type Campaign,
   template,
   campaign,
   find,
@@ -50,6 +51,15 @@ export function checkOffer(d: Draft) {
     }
   }
 }
+function discountCodePrefix(storeName: string) {
+  const words = storeName
+    .replace(/[^a-zA-Z0-9\s]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  return (words.at(-1) || "SAVE").slice(0, 8).toUpperCase();
+}
+
 export function render(
   body: string,
   c: Profile | undefined,
@@ -62,7 +72,7 @@ export function render(
       c?.name.split(" ")[0] || "there",
       c?.product?.name || "favourite items",
       c?.cart ? money(c.cart.gross, s.currency) : "your items",
-      discount ? "KILN" + discount : "—",
+      discount ? discountCodePrefix(s.name) + discount : "—",
       discount + "%",
       String(c?.count ?? 0),
       date(c?.last, s.zone),
@@ -79,7 +89,7 @@ export function saveTemplate(db: Store, input: unknown) {
   if (!validBody(t.body)) throw Error("Unknown variable or invalid syntax");
   db.templates = [t, ...db.templates.filter((x) => x.id !== t.id)];
 }
-export function saveDraft(db: Store, input: unknown) {
+export function saveDraft(db: Store, input: unknown): Campaign {
   const d = campaign.parse(input),
     s = db.settings;
   const old = db.campaigns.find((x) => x.id === d.id);
@@ -102,16 +112,15 @@ export function saveDraft(db: Store, input: unknown) {
     throw Error(
       "Use positive allocations for control, A and B and write both variants",
     );
-  db.campaigns = [
-    {
-      ...d,
-      approved: false,
-      status: "Draft",
-      aiCost: s.ai,
-      created: old?.created ?? db.now,
-    },
-    ...db.campaigns.filter((x) => x.id !== d.id),
-  ];
+  const saved: Campaign = {
+    ...d,
+    approved: false,
+    status: "Draft",
+    aiCost: s.ai,
+    created: old?.created ?? db.now,
+  };
+  db.campaigns = [saved, ...db.campaigns.filter((x) => x.id !== d.id)];
+  return saved;
 }
 export const tones = [
     "Professional",

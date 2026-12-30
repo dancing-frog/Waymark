@@ -2,14 +2,15 @@ import { describe, it, expect } from "vitest";
 import { seed } from "../src/lib/seed";
 import { profiles, preference } from "../src/lib/customers";
 import { matches, exclusion, quiet, audience } from "../src/lib/segments";
-import { type Rule, day, hour, uid, draft, net } from "../src/lib/model";
+import { type Rule, day, hour, uid, draft, net, money } from "../src/lib/model";
 import { assign, launch, processDue, transition } from "../src/lib/execution";
 import { experiment, ratio, wilson } from "../src/lib/experiments";
 import { attribute, report } from "../src/lib/analytics";
 import { membership, permitted } from "../src/lib/permissions";
 import { propose } from "../src/lib/copilot";
 import { render, validBody } from "../src/lib/templates";
-import { check, enroll } from "../src/lib/journeys";
+import { check, enroll, saveJourney } from "../src/lib/journeys";
+import { health } from "../src/lib/insights";
 const db = seed(),
   people = profiles(db),
   p = people.find((c) => c.open && !exclusion(db, c, "WhatsApp"))!,
@@ -277,4 +278,241 @@ it("exits after a simulated cart recovery before the follow-up", () => {
       (x) => x.customer === p.id && x.kind === "Sent" && x.at >= db.now,
     ),
   ).toHaveLength(1);
+});
+
+describe("phase 1 fixes and boundary cases", () => {
+  it("handles Not equals and Not in on empty multi-value fields", () => {
+    const emptyTags = { ...p, tags: [] };
+    expect(
+      matches(
+        emptyTags,
+        { field: "Customer tags", op: "Not equals", value: "VIP" },
+        db,
+      ),
+    ).toBe(true);
+    expect(
+      matches(
+        emptyTags,
+        { field: "Customer tags", op: "Not in", value: "VIP, Wholesale" },
+        db,
+      ),
+    ).toBe(true);
+    expect(
+      matches(
+        emptyTags,
+        { field: "Customer tags", op: "Equals", value: "VIP" },
+        db,
+      ),
+    ).toBe(false);
+    expect(
+      matches(
+        emptyTags,
+        { field: "Customer tags", op: "Contains", value: "VIP" },
+        db,
+      ),
+    ).toBe(false);
+  });
+
+  it("reuses one campaign per journey node across multiple enrolled customers", () => {
+    const state = structuredClone(db);
+    const flow = state.workflows[0];
+    flow.active = true;
+    Object.assign(state.settings, {
+      delivery: 100,
+      read: 0,
+      click: 0,
+      purchase: 0,
+      baseline: 0,
+      effect: 0,
+      unsubscribe: 0,
+    });
+    const eligibleShoppers = profiles(state)
+      .filter((c) => c.open && !exclusion(state, c, "WhatsApp"))
+      .slice(0, 3);
+    expect(eligibleShoppers).toHaveLength(3);
+    const beforeCount = state.campaigns.length;
+    for (const shopper of eligibleShoppers)
+      enroll(state, { workflow: flow.id, customer: shopper.id });
+    processDue(state);
+    state.now += 2 * hour;
+    processDue(state);
+    expect(state.campaigns.length).toBe(beforeCount + 1);
+    const nodeCampaign = state.campaigns[0];
+    expect(
+      state.recipients.filter((r) => r.campaign === nodeCampaign.id),
+    ).toHaveLength(3);
+  });
+
+  it("respects per-node channel conditions and Send SMS in journeys", () => {
+    const state = structuredClone(db);
+    const shopper = profiles(state).find(
+      (c) =>
+        c.count > 0 &&
+        c.consent.includes("Email") &&
+        c.consent.includes("SMS"),
+    )!;
+    preference(state, { id: shopper.id, channel: "WhatsApp", allowed: false });
+    const flowId = uid();
+    saveJourney(state, {
+      id: flowId,
+      name: "SMS follow-up",
+      active: true,
+      steps: [
+        {
+          id: "t1",
+          type: "Order completed",
+          value: "",
+          x: 0,
+          y: 0,
+          next: "c1",
+          no: "",
+        },
+        {
+          id: "c1",
+          type: "Customer eligible?",
+          value: "Email",
+          x: 0,
+          y: 100,
+          next: "a1",
+          no: "e1",
+        },
+        {
+          id: "a1",
+          type: "Send SMS",
+          value: "Thanks {{first_name}}!",
+          x: 0,
+          y: 200,
+          next: "e1",
+          no: "",
+        },
+        {
+          id: "e1",
+          type: "Exit",
+          value: "",
+          x: 0,
+          y: 300,
+          next: "",
+          no: "",
+        },
+      ],
+    });
+    enroll(state, { workflow: flowId, customer: shopper.id });
+    processDue(state);
+    expect(state.enrollments[0].log).toContain("Customer eligible? · Yes");
+    expect(state.enrollments[0].log).toContain("Send SMS");
+    expect(state.campaigns[0].channel).toBe("SMS");
+  });
+
+  it("does not mint duplicate workflow versions when toggling active state", () => {
+    const state = structuredClone(db);
+    const flow = state.workflows[0];
+    const initialVersions = flow.versions.length;
+    saveJourney(state, {
+      id: flow.id,
+      name: flow.name,
+      active: true,
+      steps: flow.versions.at(-1),
+    });
+    saveJourney(state, {
+      id: flow.id,
+      name: flow.name,
+      active: false,
+      steps: flow.versions.at(-1),
+    });
+    expect(
+      state.workflows.find((w) => w.id === flow.id)?.versions.length,
+    ).toBe(initialVersions);
+    const modifiedSteps = structuredClone(flow.versions.at(-1)!);
+    modifiedSteps[1].value = "4";
+    saveJourney(state, {
+      id: flow.id,
+      name: flow.name,
+      active: true,
+      steps: modifiedSteps,
+    });
+    expect(
+      state.workflows.find((w) => w.id === flow.id)?.versions.length,
+    ).toBe(initialVersions + 1);
+  });
+
+  it("returns null break-even conversion when net margin or purchasers are non-positive", () => {
+    const state = structuredClone(db),
+      c = { ...state.campaigns[1], start: state.now, aiCost: 0 };
+    state.settings.cogs = 100;
+    state.recipients = ["A", "Control"].map((arm, i) => ({
+      ...state.recipients[i],
+      campaign: c.id,
+      customer: String(i),
+      arm: arm === "A" ? "A" : "Control",
+      cost: i === 0 ? 80 : 0,
+      at: state.now,
+    }));
+    state.orders = [
+      {
+        ...state.orders[0],
+        at: state.now,
+        customer: "0",
+        cancelled: false,
+        gross: 10000,
+        refund: 0,
+        discount: 0,
+      },
+    ];
+    expect(experiment(state, c).delta?.breakEven).toBeNull();
+    state.settings.cogs = 50;
+    state.orders = [];
+    expect(experiment(state, c).delta?.breakEven).toBeNull();
+  });
+
+  it("formats non-INR currencies with standard grouping, derives store discount prefix, and parses USD/Groq discounts", () => {
+    expect(money(12345600, "USD")).toBe("$123,456");
+    expect(money(12345600, "INR")).toBe("₹1,23,456");
+    expect(
+      render(
+        "{{discount_code}}",
+        p,
+        { ...db, settings: { ...db.settings, name: "North Star" } },
+        { ...d, discount: 15 },
+      ),
+    ).toBe("STAR15");
+    expect(render("{{discount_code}}", p, db, { ...d, discount: 10 })).toBe(
+      "KILN10",
+    );
+    const usdProposal = propose(
+      "Email cart recovery above $250 in 7 days",
+      db.settings,
+    );
+    expect(usdProposal.rule).toMatchObject({
+      join: "AND",
+      rules: expect.arrayContaining([
+        { field: "Cart value", op: "Greater than", value: "250" },
+      ]),
+    });
+    const groqProposal = propose("Offer a small cart discount", db.settings, {
+      name: "Cart boost",
+      objective: "Cart recovery",
+      channel: "WhatsApp",
+      conditions: [{ field: "Cart value", op: "Greater than", value: "100" }],
+      a: "Hi {{first_name}}",
+      b: "Hi {{first_name}}, take 12% off",
+      cta: "Shop",
+      discount: 12,
+      hypothesis: "Discount lifts conversion",
+      metric: "Conversion rate",
+      guardrail: "Opt-out rate",
+    });
+    expect(groqProposal.discount).toBe(12);
+  });
+
+  it("flags customer engagement health states in priority order", () => {
+    expect(health(db, { ...p, suppressed: true })[0]).toBe(
+      "Opt-out or suppression",
+    );
+    expect(health(db, { ...p, week: db.settings.cap })[0]).toBe(
+      "Frequency cap",
+    );
+    expect(
+      health(db, { ...p, week: 0, month: 0, events: [], sent: [] })[0],
+    ).toBe("Within limits");
+  });
 });

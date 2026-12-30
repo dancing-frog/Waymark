@@ -10,6 +10,11 @@ import { Button } from "./ui/button";
 import { Clock } from "./clock";
 
 export function Settings() {
+  const { db } = useWorkspace();
+  return <SettingsForm key={`${db.workspace}:${db.revision}`} />;
+}
+
+function SettingsForm() {
   const router = useRouter();
   const { db, role, save, demo, groq, api, notify } = useWorkspace(),
     [s, setSettings] = useState(db.settings),

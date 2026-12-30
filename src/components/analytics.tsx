@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
 import {
   AreaChart,
@@ -134,27 +134,69 @@ function downloadCsv(rows: Record<string, unknown>[]) {
   URL.revokeObjectURL(url);
 }
 
-export default function Analytics({ full = false }: { full?: boolean }) {
-  const { db, people, when, cash } = useWorkspace(),
-    s = db.settings,
-    local = (at: number) => formatInTimeZone(at, s.zone, "yyyy-MM-dd"),
-    [range, setRange] = useState("Last 30 days"),
-    [start, setStart] = useState(local(db.now - 29 * day)),
-    [end, setEnd] = useState(local(db.now)),
-    [filters, setFilters] = useState<Record<string, string>>({}),
-    custom = range === "Custom range",
-    to = fromZonedTime(custom ? end : local(db.now), s.zone).getTime() + day,
-    from = custom
-      ? fromZonedTime(start, s.zone).getTime()
-      : to - (parseInt(range.split(" ")[1]) || 1) * day,
-    valid = from < to && to - from <= 366 * day;
+function formatLocalDate(at: number, zone: string) {
+  return formatInTimeZone(at, zone, "yyyy-MM-dd");
+}
 
-  const results = valid
-    ? [
-        report(db, people, { from, to, ...filters }),
-        report(db, people, { from: 2 * from - to, to: from, ...filters }),
-      ]
-    : null;
+function resolveDateRange(
+  now: number,
+  zone: string,
+  range: string,
+  start: string,
+  end: string,
+) {
+  const custom = range === "Custom range";
+  const to =
+    fromZonedTime(custom ? end : formatLocalDate(now, zone), zone).getTime() +
+    day;
+  const from = custom
+    ? fromZonedTime(start, zone).getTime()
+    : to - (parseInt(range.split(" ")[1]) || 1) * day;
+  return { custom, from, to, valid: from < to && to - from <= 366 * day };
+}
+
+export default function Analytics({ full = false }: { full?: boolean }) {
+  const { db, people, when, cash } = useWorkspace();
+  const s = db.settings;
+  const [range, setRange] = useState("Last 30 days");
+  const [start, setStart] = useState(() =>
+    formatLocalDate(db.now - 29 * day, s.zone),
+  );
+  const [end, setEnd] = useState(() => formatLocalDate(db.now, s.zone));
+  const [filters, setFilters] = useState<Record<string, string>>({});
+  const { custom, from, to, valid } = resolveDateRange(
+    db.now,
+    s.zone,
+    range,
+    start,
+    end,
+  );
+
+  const { results, segments } = useMemo(() => {
+    const computedResults = valid
+      ? [
+          report(db, people, { from, to, ...filters }),
+          report(db, people, { from: 2 * from - to, to: from, ...filters }),
+        ]
+      : null;
+    const computedSegments = db.segments.map((seg) => {
+      const list = people.filter((p) => matches(p, seg.rule, db));
+      return {
+        name: seg.name,
+        customers: list.length,
+        orders: list.reduce(
+          (n, p) =>
+            n +
+            p.orders.filter((o) => !o.cancelled && o.at >= from && o.at < to)
+              .length,
+          0,
+        ),
+      };
+    });
+    return { results: computedResults, segments: computedSegments };
+  }, [valid, db, people, from, to, filters]);
+
+  const hasActiveFilters = Object.values(filters).some(Boolean);
 
   const heading = (
     <div className="row between">
@@ -216,20 +258,21 @@ export default function Analytics({ full = false }: { full?: boolean }) {
 
   const stats = (
     [
-      ["Total revenue", "revenue", "revenue"],
-      ["Attributed revenue", "attributed", "attributed"],
-      ["Conversion rate", "conversion", "conversion"],
-      ["Active customers", "active", "active"],
-      ["Est. incremental revenue", "incremental"],
-      ["Recovered carts", "recovered"],
-      ["Messaging spend", "spend"],
-      ["Campaign ROI", "roi"],
+      ["Total revenue", "revenue", "revenue", "money"],
+      ["Attributed revenue", "attributed", "attributed", "money"],
+      ["Conversion rate", "conversion", "conversion", "conversion"],
+      ["Active customers", "active", "active", "users"],
+      ["Est. incremental revenue", "incremental", undefined, "lift"],
+      ["Recovered carts", "recovered", undefined, "cart"],
+      ["Messaging spend", "spend", undefined, "spend"],
+      ["Campaign ROI", "roi", undefined, "roi"],
     ] as const
-  ).map(([name, k, series]) => {
+  ).map(([name, k, series, kind]) => {
     const v = r[k],
       p = prev[k];
     return {
       name,
+      kind,
       value:
         v === null || (k === "incremental" && !r.testCount)
           ? "—"
@@ -240,21 +283,6 @@ export default function Analytics({ full = false }: { full?: boolean }) {
               : cash(v),
       change: p && v !== null ? ((v - p) * 100) / Math.abs(p) : undefined,
       points: series ? trend.map((t) => t[series]).slice(-30) : undefined,
-    };
-  });
-
-  const segments = db.segments.map((seg) => {
-    const list = people.filter((p) => matches(p, seg.rule, db));
-    return {
-      name: seg.name,
-      customers: list.length,
-      orders: list.reduce(
-        (n, p) =>
-          n +
-          p.orders.filter((o) => !o.cancelled && o.at >= from && o.at < to)
-            .length,
-        0,
-      ),
     };
   });
 
@@ -275,6 +303,7 @@ export default function Analytics({ full = false }: { full?: boolean }) {
                 {k}
                 <select
                   className="max-w-48"
+                  value={filters[k] ?? ""}
                   onChange={(e) =>
                     setFilters({ ...filters, [k]: e.target.value })
                   }
@@ -292,6 +321,11 @@ export default function Analytics({ full = false }: { full?: boolean }) {
                 </select>
               </label>
             ))}
+            {hasActiveFilters && (
+              <Button variant="ghost" onClick={() => setFilters({})}>
+                Clear filters
+              </Button>
+            )}
             <Button
               variant="outline"
               disabled={!comparison.length}
@@ -324,7 +358,7 @@ export default function Analytics({ full = false }: { full?: boolean }) {
           </div>
         </Panel>
       )}
-      <Stats stats={stats.slice(0, 4)} />
+      <Stats stats={stats.slice(0, 4)} currency={s.currency} />
       <div className="grid gap-5 lg:grid-cols-[1.8fr_1fr]">
         <Panel title={"Revenue overview · " + s.currency}>
           <Chart data={trend} keys={["revenue", "attributed"]} area />
@@ -374,7 +408,7 @@ export default function Analytics({ full = false }: { full?: boolean }) {
           </Panel>
         )}
       </div>
-      <Stats stats={stats.slice(4)} />
+      <Stats stats={stats.slice(4)} currency={s.currency} />
       <p className="text-xs surface-warm px-4 py-3">
         Simulated data · Change vs. previous equal period. {s.model} credit over{" "}
         {s.window} days is observational. Incremental revenue and ROI compare

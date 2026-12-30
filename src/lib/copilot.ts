@@ -36,7 +36,7 @@ export function propose(goal: string, s: Settings, output?: unknown) {
       q.match(/(\d+)\s*days?/)?.[1] ?? (/seven|week/.test(q) ? 7 : 0),
     ),
     amount = q.match(
-      /(?:above|over|more than|worth|>|₹|rs\.?|inr)\s*(?:₹|rs\.?|inr)?\s*(\d+)/,
+      /(?:above|over|more than|worth|>|₹|\$|€|£|rs\.?|inr|usd|eur|gbp)\s*(?:₹|\$|€|£|rs\.?|inr|usd|eur|gbp)?\s*(\d+)/,
     )?.[1],
     discount = Math.min(s.discount, Number(q.match(/(\d+)\s*%/)?.[1] ?? 0));
   const rules: Rule[] = [];
@@ -109,7 +109,7 @@ export function propose(goal: string, s: Settings, output?: unknown) {
       ...d,
       ...v,
       rule: { join: "AND" as const, rules: conditions },
-      discount: Math.min(discount, Math.max(0, v.discount)),
+      discount: Math.min(s.discount, Math.max(0, v.discount)),
     };
   }
   return { ...d, ...suggestions(d, s.tone, s.language) };

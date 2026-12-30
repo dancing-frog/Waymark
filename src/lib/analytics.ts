@@ -78,6 +78,7 @@ export function report(db: Store, people: Profile[], f: Filters) {
       { gross: number; discount: number; refund: number; revenue: number }
     >(),
     buyers = new Set<string>(),
+    conversionsByCampaign = new Map<string, number>(),
     recovered = new Set<string>(),
     customers = new Map(members.map((x) => [x.id, x]));
   let revenue = 0,
@@ -119,45 +120,63 @@ export function report(db: Store, people: Profile[], f: Filters) {
         sentAt = sends.get(key);
       if (value > 0 && sentAt !== undefined && !buyers.has(key)) {
         buyers.add(key);
+        conversionsByCampaign.set(
+          campaign,
+          (conversionsByCampaign.get(campaign) ?? 0) + 1,
+        );
         bucket(sentAt).converted++;
       }
       attributed += value;
       b.attributed += value;
     }
   }
-  const activeIds = new Set<string>();
+  const activeIds = new Set<string>(),
+    uniqueSenders = new Set<string>(),
+    sentByCampaign = new Map<string, number>();
+  let sent = 0,
+    delivered = 0,
+    read = 0,
+    clicked = 0,
+    unsub = 0;
   for (const e of events) {
     const b = bucket(e.at);
-    if (!b) continue;
-    if (e.kind === "Sent") b.messages++;
-    if (e.kind === "Unsubscribed") b.optOut++;
-    if (["Read", "Clicked"].includes(e.kind)) activeIds.add(e.customer);
+    if (e.kind === "Sent") {
+      sent++;
+      uniqueSenders.add(e.customer);
+      sentByCampaign.set(e.campaign, (sentByCampaign.get(e.campaign) ?? 0) + 1);
+      if (b) b.messages++;
+    } else if (e.kind === "Delivered") {
+      delivered++;
+    } else if (e.kind === "Read") {
+      read++;
+      activeIds.add(e.customer);
+    } else if (e.kind === "Clicked") {
+      clicked++;
+      activeIds.add(e.customer);
+    } else if (e.kind === "Unsubscribed") {
+      unsub++;
+      if (b) b.optOut++;
+    }
   }
   for (const c of members)
     if (period(c.active) && (!filtered || activeIds.has(c.id))) {
       bucket(c.active).active++;
       activeIds.add(c.id);
     }
-  const kind = (k: Event["kind"]) => events.filter((e) => e.kind === k).length,
-    sent = kind("Sent"),
-    delivered = kind("Delivered"),
-    read = kind("Read"),
-    clicked = kind("Clicked"),
-    unsub = kind("Unsubscribed"),
-    costs = new Map<string, number>();
+  const costs = new Map<string, number>();
   for (const r of recipients)
     if (sends.has(r.campaign + r.customer))
       costs.set(r.campaign, (costs.get(r.campaign) ?? 0) + r.cost);
   const spend = [...costs.values()].reduce((a, b) => a + b, 0);
+  const campaignChannelById = new Map(campaigns.map((c) => [c.id, c.channel]));
   let incremental = 0,
     profit = 0,
     investment = 0,
     testCount = 0;
   const comparison = campaigns
     .map((c) => {
-      const list = events.filter((e) => e.campaign === c.id),
-        messages = list.filter((e) => e.kind === "Sent").length,
-        conversions = [...buyers].filter((k) => k.startsWith(c.id)).length;
+      const messages = sentByCampaign.get(c.id) ?? 0,
+        conversions = conversionsByCampaign.get(c.id) ?? 0;
       let lift: number | null = null;
       if (
         c.experiment &&
@@ -214,7 +233,7 @@ export function report(db: Store, people: Profile[], f: Filters) {
           period(r.at) &&
           (key === "arm"
             ? r.arm === name
-            : campaigns.find((c) => c.id === r.campaign)?.channel === name),
+            : campaignChannelById.get(r.campaign) === name),
       );
       return {
         name,
@@ -236,9 +255,7 @@ export function report(db: Store, people: Profile[], f: Filters) {
     roi: ratio(profit, investment),
     spend,
     sent,
-    unique: new Set(
-      events.filter((e) => e.kind === "Sent").map((e) => e.customer),
-    ).size,
+    unique: uniqueSenders.size,
     delivered,
     read,
     clicked,

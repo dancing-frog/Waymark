@@ -1,30 +1,81 @@
+"use client";
+import { useId } from "react";
 import {
   IndianRupee,
+  DollarSign,
+  Euro,
+  PoundSterling,
   MousePointerClick,
   Send,
   Users,
+  TrendingUp,
+  ShoppingCart,
+  Wallet,
+  Percent,
   ArrowUpRight,
   ArrowDownRight,
 } from "lucide-react";
+
+export type StatKind =
+  | "money"
+  | "send"
+  | "conversion"
+  | "users"
+  | "lift"
+  | "cart"
+  | "spend"
+  | "roi";
 
 export type Stat = {
   name: string;
   value: string;
   change?: number;
   points?: number[];
+  kind?: StatKind;
 };
 
 const STAT_ACCENTS = ["#c2412d", "#2f6b4f", "#355785", "#b47412"] as const;
-const STAT_ICONS = [IndianRupee, Send, MousePointerClick, Users] as const;
+const CURRENCY_ICONS = {
+  INR: IndianRupee,
+  USD: DollarSign,
+  EUR: Euro,
+  GBP: PoundSterling,
+} as const;
 
-export function Stats({ stats }: { stats: Stat[] }) {
+function resolveStatIcon(kind: StatKind | undefined, index: number, currency: string) {
+  const MoneyIcon =
+    CURRENCY_ICONS[currency as keyof typeof CURRENCY_ICONS] ?? IndianRupee;
+  if (kind) {
+    return {
+      money: MoneyIcon,
+      send: Send,
+      conversion: MousePointerClick,
+      users: Users,
+      lift: TrendingUp,
+      cart: ShoppingCart,
+      spend: Wallet,
+      roi: Percent,
+    }[kind];
+  }
+  return [MoneyIcon, Send, MousePointerClick, Users][index % 4];
+}
+
+export function Stats({
+  stats,
+  currency = "INR",
+}: {
+  stats: Stat[];
+  currency?: string;
+}) {
+  const gradientPrefix = useId();
   return (
     <div className="stats">
-      {stats.map(({ name, value, change, points }, i) => {
+      {stats.map(({ name, value, change, points, kind }, i) => {
         const color = STAT_ACCENTS[i % STAT_ACCENTS.length],
-          Icon = STAT_ICONS[i % STAT_ICONS.length],
+          Icon = resolveStatIcon(kind, i, currency),
           isNegative = change !== undefined && change < 0,
-          DeltaIcon = isNegative ? ArrowDownRight : ArrowUpRight;
+          DeltaIcon = isNegative ? ArrowDownRight : ArrowUpRight,
+          gradientId = `${gradientPrefix}-${i}`;
 
         const data = points?.length ? points : [0, 0],
           min = Math.min(...data),
@@ -69,14 +120,14 @@ export function Stats({ stats }: { stats: Stat[] }) {
                 className="spark"
               >
                 <defs>
-                  <linearGradient id={`waymarkSpark${i}`} x2="0" y2="1">
+                  <linearGradient id={gradientId} x2="0" y2="1">
                     <stop stopColor={color} stopOpacity=".22" />
                     <stop offset="1" stopColor={color} stopOpacity="0" />
                   </linearGradient>
                 </defs>
                 <polygon
                   points={`0,40 ${path} 100,40`}
-                  fill={`url(#waymarkSpark${i})`}
+                  fill={`url(#${gradientId})`}
                 />
                 <polyline
                   points={path}

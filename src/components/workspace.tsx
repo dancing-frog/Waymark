@@ -14,7 +14,7 @@ import { Copilot } from "./copilot";
 import { Templates } from "./templates";
 import { Campaigns } from "./campaigns";
 import { Segments } from "./segments";
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { usePathname } from "next/navigation";
 import { ZodError } from "zod";
 import { permitted } from "@/lib/permissions";
@@ -63,11 +63,7 @@ export function Workspace({
     [demo, setDemo] = useState(true),
     [groq, enable] = useState(false),
     [role, setRole] = useState("OWNER"),
-    [error, fail] = useState(""),
-    [toast, setToast] = useState(""),
-    busy = useRef(false),
-    timer = useRef<number>(0),
-    pathname = usePathname();
+    [error, fail] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -90,8 +86,6 @@ export function Workspace({
       active = false;
     };
   }, [postgres, seed, settings]);
-
-  const people = useMemo(() => (db ? profiles(db) : []), [db]);
 
   if (error)
     return (
@@ -116,103 +110,183 @@ export function Workspace({
       </div>
     );
 
-  function notify(message: string) {
+  return (
+    <LoadedWorkspace
+      db={db}
+      update={update}
+      demo={demo}
+      groq={groq}
+      role={role}
+      seed={seed}
+      settings={settings}
+    >
+      {children}
+    </LoadedWorkspace>
+  );
+}
+
+function LoadedWorkspace({
+  children,
+  db,
+  update,
+  demo,
+  groq,
+  role,
+  seed,
+  settings,
+}: {
+  children: React.ReactNode;
+  db: Store;
+  update: (next: Store) => void;
+  demo: boolean;
+  groq: boolean;
+  role: string;
+  seed: number;
+  settings: Store["settings"];
+}) {
+  const [toast, setToast] = useState(""),
+    busy = useRef(false),
+    timer = useRef<number>(0),
+    pathname = usePathname();
+
+  const people = useMemo(() => profiles(db), [db]);
+
+  const notify = useCallback((message: string) => {
     setToast(message);
     clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setToast(""), TOAST_DURATION_MS);
-  }
+  }, []);
 
-  const save = async (type: string, input?: unknown, message = "Saved") => {
-    if (busy.current) return false;
-    if (!demo && !permitted(role, type, db.settings.approval)) {
-      notify(
-        "This action needs a different workspace role or administrator approval.",
-      );
-      return false;
-    }
-    busy.current = true;
-    try {
-      if (demo) {
-        const next =
-          type === "reset"
-            ? { ...(await import("@/lib/seed")).seed(seed), settings }
-            : structuredClone(db);
-        if (type !== "reset") apply(next, type, input);
-        next.revision = db.revision + 1;
-        await persist(next);
-        update(next);
-      } else
-        update(
-          (
-            await request("workspace", {
-              type,
-              input,
-              revision: db.revision,
-              confirm: type === "launch",
-            })
-          ).db,
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const save = useCallback(
+    async (type: string, input?: unknown, message = "Saved") => {
+      if (busy.current) return false;
+      if (!demo && !permitted(role, type, db.settings.approval)) {
+        notify(
+          "This action needs a different workspace role or administrator approval.",
         );
-      notify(message);
-      return true;
-    } catch (e) {
-      if (e instanceof ZodError) {
-        const first = e.issues[0];
-        notify(`${first.path.join(" · ") || "Input"}: ${first.message}`);
-      } else
-        notify(e instanceof Error ? e.message.slice(0, 300) : "Unable to save");
-      return false;
-    } finally {
-      busy.current = false;
-    }
-  };
+        return false;
+      }
+      busy.current = true;
+      try {
+        if (demo) {
+          const next =
+            type === "reset"
+              ? { ...(await import("@/lib/seed")).seed(seed), settings }
+              : structuredClone(db);
+          if (type !== "reset") apply(next, type, input);
+          next.revision = db.revision + 1;
+          await persist(next);
+          update(next);
+        } else
+          update(
+            (
+              await request("workspace", {
+                type,
+                input,
+                revision: db.revision,
+                confirm: type === "launch",
+              })
+            ).db,
+          );
+        notify(message);
+        return true;
+      } catch (e) {
+        if (e instanceof ZodError) {
+          const first = e.issues[0];
+          notify(`${first.path.join(" · ") || "Input"}: ${first.message}`);
+        } else
+          notify(
+            e instanceof Error ? e.message.slice(0, 300) : "Unable to save",
+          );
+        return false;
+      } finally {
+        busy.current = false;
+      }
+    },
+    [db, update, demo, role, seed, settings, notify],
+  );
 
-  const page = pathname.split("/")[2] ?? "",
-    when = (at?: number, t = false) => date(at, db.settings.zone, t),
-    cash = (v: number) => money(v, db.settings.currency);
+  const when = useCallback(
+    (at?: number, t = false) => date(at, db.settings.zone, t),
+    [db.settings.zone],
+  );
 
-  const links: [string, string][] = [
-    ...nav.map(([, n, p]): [string, string] => [n, "/dashboard/" + p]),
-    ...db.campaigns.map(
-      (c) => [c.name, "/dashboard/campaigns/" + c.id] as [string, string],
-    ),
-    ...people.map(
-      (c) =>
-        [c.name + " · " + c.email, "/dashboard/customers/" + c.id] as [
-          string,
-          string,
+  const cash = useCallback(
+    (v: number) => money(v, db.settings.currency),
+    [db.settings.currency],
+  );
+
+  const links = useMemo<[string, string][]>(
+    () => [
+      ...nav.map(([, n, p]): [string, string] => [n, "/dashboard/" + p]),
+      ...db.campaigns.map(
+        (c): [string, string] => [c.name, "/dashboard/campaigns/" + c.id],
+      ),
+      ...people.map(
+        (c): [string, string] => [
+          c.name + " · " + c.email,
+          "/dashboard/customers/" + c.id,
         ],
-    ),
-  ];
+      ),
+    ],
+    [db, people],
+  );
+
+  const { pendingJobsCount, failedJobsCount } = useMemo(() => {
+    let pending = 0,
+      failed = 0;
+    for (const job of db.jobs) {
+      if (job.status === "Pending") pending++;
+      else if (job.status === "Failed") failed++;
+    }
+    return { pendingJobsCount: pending, failedJobsCount: failed };
+  }, [db]);
+
+  const peopleById = useMemo(
+    () => new Map(people.map((person) => [person.id, person])),
+    [people],
+  );
+
+  const contextValue = useMemo(
+    () => ({
+      db,
+      people,
+      role,
+      demo,
+      groq,
+      api: request,
+      notify,
+      save,
+      cash,
+      when,
+    }),
+    [db, people, role, demo, groq, notify, save, cash, when],
+  );
+
+  const page = pathname.split("/")[2] ?? "";
+  const hasAlert =
+    pendingJobsCount > 0 ||
+    failedJobsCount > 0 ||
+    (db.reminders?.length ?? 0) > 0;
 
   return (
-    <Context.Provider
-      value={{
-        db,
-        people,
-        role,
-        demo,
-        groq,
-        api: request,
-        notify,
-        save,
-        cash,
-        when,
-      }}
-    >
+    <Context.Provider value={contextValue}>
       <Shell
         name={db.settings.name}
         path={page}
         profile={demo ? "Demo user" : role}
         links={links}
+        hasAlert={hasAlert}
         notice={
           <div className="stack">
             <div className="surface-warm p-3.5 row between">
               <span className="font-medium text-[#1c1917]">
-                {db.jobs.filter((j) => j.status === "Pending").length} pending
-                jobs
+                {pendingJobsCount} pending jobs
               </span>
               <span className="badge badge-neutral">
-                {db.jobs.filter((j) => j.status === "Failed").length} failed
+                {failedJobsCount} failed
               </span>
             </div>
             {db.reminders?.map((r) => (
@@ -221,8 +295,7 @@ export function Workspace({
                 className="row between surface-warm px-3.5 py-2.5 text-sm"
               >
                 <span>
-                  <b>{people.find((p) => p.id === r.customer)?.name}</b>:{" "}
-                  {r.text}
+                  <b>{peopleById.get(r.customer)?.name}</b>: {r.text}
                 </span>
                 <button
                   className="link text-xs"

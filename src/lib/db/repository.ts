@@ -45,12 +45,12 @@ const meta = ({ settings, now, seed, paused, insights, reminders }: Store) => ({
   insights,
   reminders,
 });
-async function load(tx: Tx, workspace: string) {
-  const [root] = await tx
+async function load(tx: Tx, workspace: string, lock: boolean) {
+  const baseQuery = tx
     .select()
     .from(schema.workspaces)
-    .where(eq(schema.workspaces.id, workspace))
-    .for("update");
+    .where(eq(schema.workspaces.id, workspace));
+  const [root] = lock ? await baseQuery.for("update") : await baseQuery;
   if (!root) throw Error("Workspace not found");
   const state = {
     settings: { ...defaults, name: root.name },
@@ -256,12 +256,21 @@ async function writeRows(
   if (key === "workflows")
     for (const row of rows) {
       const w = state.workflows.find((x) => x.id === row.id)!;
-      await tx.insert(schema.versions).values({
-        workspace: state.workspace,
-        workflow: w.id,
-        version: w.versions.length,
-        nodes: w.versions.at(-1),
-      });
+      const previous = before.get(key + String(row.id));
+      const previousCount = previous
+        ? (JSON.parse(previous) as { versions: unknown[] }).versions.length
+        : 0;
+      if (w.versions.length > previousCount) {
+        await tx
+          .insert(schema.versions)
+          .values({
+            workspace: state.workspace,
+            workflow: w.id,
+            version: w.versions.length,
+            nodes: w.versions.at(-1),
+          })
+          .onConflictDoNothing();
+      }
     }
 }
 // Keep relational reporting snapshots consistent with the same rules used in the browser.
@@ -386,7 +395,7 @@ export function workspace(
   command?: Command,
 ) {
   return db.transaction(async (tx) => {
-    const state = await load(tx, workspace);
+    const state = await load(tx, workspace, Boolean(command));
     if (!command) {
       if (!actor) throw Error("Permission denied");
       const [member] = await tx

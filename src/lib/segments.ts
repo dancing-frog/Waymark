@@ -10,6 +10,19 @@ import {
 } from "./model";
 import type { Profile } from "./customers";
 import { fromZonedTime } from "date-fns-tz";
+const ZONED_DATE_CACHE_LIMIT = 200;
+const zonedDateCache = new Map<string, number>();
+
+function parseZonedDate(value: string, zone: string) {
+  const cacheKey = `${zone}|${value}`;
+  const cached = zonedDateCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const parsed = fromZonedTime(value, zone).getTime();
+  if (zonedDateCache.size >= ZONED_DATE_CACHE_LIMIT) zonedDateCache.clear();
+  zonedDateCache.set(cacheKey, parsed);
+  return parsed;
+}
+
 export function matches(c: Profile, r: Rule, db: Store): boolean {
   if ("rules" in r)
     return r.join === "AND"
@@ -40,14 +53,15 @@ export function matches(c: Profile, r: Rule, db: Store): boolean {
     empty = !values.length;
   if (r.op === "Is empty") return empty;
   if (r.op === "Is not empty") return !empty;
-  if (empty || !v) return false;
+  if (!v) return false;
+  if (empty) return r.op === "Not equals" || r.op === "Not in";
   const date = [
       "Abandoned cart date",
       "Last purchase date",
       "Last campaign interaction",
     ].includes(r.field),
     n = Number(raw),
-    target = date ? fromZonedTime(v, db.settings.zone).getTime() : Number(v),
+    target = date ? parseZonedDate(v, db.settings.zone) : Number(v),
     list = v.split(",").map((x) => x.trim()),
     equal = date
       ? n >= target && n < target + day

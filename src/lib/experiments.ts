@@ -1,11 +1,14 @@
 import { type Store, type Campaign, type Recipient, net, day } from "./model";
 import { group } from "./customers";
+const WILSON_Z_95 = 1.96;
+const MIN_CONCLUSIVE_ARM_SIZE = 100;
+
 export const ratio = (n: number, d: number) => (d ? n / d : null);
 export const pct = (n: number | null) =>
   n === null ? "—" : (100 * n).toFixed(2) + "%";
 export function wilson(k: number, n: number) {
   if (!n) return null;
-  const z = 1.96,
+  const z = WILSON_Z_95,
     p = k / n,
     f = 1 + (z * z) / n,
     m = (p + (z * z) / (2 * n)) / f,
@@ -102,6 +105,11 @@ export function experiment(
         lift - Math.hypot(t.rate! - t.ci![0], control.ci![1] - control.rate!),
       upper =
         lift + Math.hypot(t.ci![1] - t.rate!, control.rate! - control.ci![0]);
+    const netMargin = t.revenue - t.cogs;
+    const breakEven =
+      netMargin > 0 && t.purchasers > 0
+        ? ratio(t.investment * t.purchasers, netMargin * t.n)
+        : null;
     return {
       lift,
       relative: ratio(lift, control.rate!),
@@ -111,7 +119,7 @@ export function experiment(
       roi: ratio(profit, t.investment),
       lower,
       upper,
-      breakEven: ratio(t.investment * t.purchasers, (t.revenue - t.cogs) * t.n),
+      breakEven,
     };
   }
   const a = summarize("A"),
@@ -129,7 +137,7 @@ export function experiment(
             : db.now < c.start + c.window * day
               ? "Collecting outcomes"
               : !delta ||
-                  Math.min(control.n, t.n) < 100 ||
+                  Math.min(control.n, t.n) < MIN_CONCLUSIVE_ARM_SIZE ||
                   (delta.lower <= 0 && delta.upper >= 0)
                 ? "Inconclusive"
                 : "Completed";

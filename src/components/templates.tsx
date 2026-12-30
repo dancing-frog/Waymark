@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   uid,
   channels,
@@ -28,11 +28,28 @@ export function Message({
   channel: Channel;
   d?: Draft;
 }) {
-  const { db, people } = useWorkspace(),
-    c = d
-      ? audience(db, people, d.rule, channel, d).eligible[0]
-      : people.find((x) => x.open),
-    message = render(body, c, db, d);
+  const { db, people } = useWorkspace();
+  const sampleCustomer = useMemo(
+    () =>
+      d
+        ? audience(db, people, d.rule, channel, d).eligible[0]
+        : people.find((x) => x.open),
+    // Depend only on audience-affecting fields so typing in message copy does not re-evaluate 2,000 profiles.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      db,
+      people,
+      channel,
+      d?.rule,
+      d?.exclude,
+      d?.objective,
+      d?.start,
+      d?.zone,
+      d?.quiet,
+      d?.wake,
+    ],
+  );
+  const message = render(body, sampleCustomer, db, d);
 
   const bubbleClass =
     channel === "WhatsApp"
@@ -60,7 +77,7 @@ export function Message({
         </div>
         {d?.cta && (
           <div className="border-t border-[#e5ded4] mt-3 pt-2.5 text-center font-semibold text-[#c2412d]">
-            {render(d.cta, c, db, d)}
+            {render(d.cta, sampleCustomer, db, d)}
           </div>
         )}
       </div>
@@ -80,11 +97,32 @@ export function Body({
   onChange: (s: string) => void;
   title?: string;
 }) {
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  function insertVariable(variable: string) {
+    const token = `{{${variable}}}`;
+    const el = inputRef.current;
+    if (!el) {
+      onChange(value + token);
+      return;
+    }
+    const start = el.selectionStart ?? value.length;
+    const end = el.selectionEnd ?? value.length;
+    const next = value.slice(0, start) + token + value.slice(end);
+    onChange(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      const cursor = start + token.length;
+      el.setSelectionRange(cursor, cursor);
+    });
+  }
+
   return (
     <div>
       <label>
         {title}
         <textarea
+          ref={inputRef}
           aria-label={title}
           value={value}
           onChange={(e) => onChange(e.target.value)}
@@ -101,7 +139,7 @@ export function Body({
             type="button"
             className="mono text-[11px] px-2 py-1 rounded-md bg-[#f5efe6] border border-[#e3dbd0] text-[#9e2f1e] hover:bg-[#fdeee9] hover:border-[#e6bfb2]"
             key={v}
-            onClick={() => onChange(value + `{{${v}}}`)}
+            onClick={() => insertVariable(v)}
           >{`{{${v}}}`}</button>
         ))}
       </div>
@@ -125,7 +163,15 @@ export function Templates() {
         </div>
         <Button
           onClick={() =>
-            setCurrent({ ...db.templates[0], id: uid(), name: "", body: "" })
+            setCurrent({
+              channel: db.templates[0]?.channel ?? "WhatsApp",
+              category: db.templates[0]?.category ?? "Abandoned cart",
+              language: db.settings.language,
+              tone: db.settings.tone,
+              id: uid(),
+              name: "",
+              body: "",
+            })
           }
         >
           New template

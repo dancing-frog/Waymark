@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Clock3, Play, FastForward, Pause } from "lucide-react";
 import { useWorkspace } from "./context";
 import { Button } from "./ui/button";
@@ -9,8 +9,15 @@ import type { Campaign } from "@/lib/model";
 export function Clock() {
   const { db, when, save } = useWorkspace(),
     [hours, setHours] = useState(24);
-  const pendingCount = db.jobs.filter((j) => j.status === "Pending").length;
-  const failedCount = db.jobs.filter((j) => j.status === "Failed").length;
+  const { pendingCount, failedCount } = useMemo(() => {
+    let pending = 0,
+      failed = 0;
+    for (const job of db.jobs) {
+      if (job.status === "Pending") pending++;
+      else if (job.status === "Failed") failed++;
+    }
+    return { pendingCount: pending, failedCount: failed };
+  }, [db.jobs]);
 
   return (
     <Panel
@@ -61,6 +68,12 @@ export function Clock() {
           {db.paused ? "Resume" : "Pause"} simulation
         </Button>
       </div>
+      {pendingCount > 50 && (
+        <p className="mt-3 text-xs">
+          Each run processes up to 50 jobs. Run due batches until 0 pending
+          before advancing time past an observation window.
+        </p>
+      )}
       <details className="mt-4 pt-3 border-t border-[#ebe3d6]">
         <summary>
           Job history · {failedCount} failed
@@ -83,10 +96,19 @@ export function Clock() {
 }
 
 export function Execution({ c }: { c: Campaign }) {
-  const { db, when, save, people, cash } = useWorkspace(),
-    rows = db.recipients.filter((r) => r.campaign === c.id),
-    events = db.events.filter((e) => e.campaign === c.id),
-    names = new Map(people.map((p) => [p.id, p.name]));
+  const { db, when, save, people, cash } = useWorkspace();
+  const rows = useMemo(
+    () => db.recipients.filter((r) => r.campaign === c.id),
+    [db.recipients, c.id],
+  );
+  const events = useMemo(
+    () => db.events.filter((e) => e.campaign === c.id),
+    [db.events, c.id],
+  );
+  const names = useMemo(
+    () => new Map(people.map((p) => [p.id, p.name])),
+    [people],
+  );
 
   return (
     <>

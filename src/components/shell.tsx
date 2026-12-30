@@ -23,7 +23,8 @@ import {
   ChevronDown,
 } from "lucide-react";
 import Link from "next/link";
-import { useState, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Logo, Action } from "./ui/common";
 
 export const nav = [
@@ -144,6 +145,7 @@ export function Shell({
   links,
   notice,
   profile,
+  hasAlert = false,
 }: {
   name: string;
   path: string;
@@ -151,12 +153,37 @@ export function Shell({
   links: [string, string][];
   notice: ReactNode;
   profile: string;
+  hasAlert?: boolean;
 }) {
-  const [sidebarToggled, setSidebarToggled] = useState(false),
+  const router = useRouter(),
+    [sidebarToggled, setSidebarToggled] = useState(false),
     [activeModal, setActiveModal] = useState(""),
-    [searchQuery, setSearchQuery] = useState("");
+    [searchQuery, setSearchQuery] = useState(""),
+    [selectedIndex, setSelectedIndex] = useState(0);
 
   const activeSection = nav.find((item) => item[2] === path)?.[1] ?? "Overview";
+
+  const filteredLinks = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return links
+      .filter(([label]) => !query || label.toLowerCase().includes(query))
+      .slice(0, 10);
+  }, [links, searchQuery]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchQuery("");
+        setSelectedIndex(0);
+        setActiveModal((current) => (current === "Search" ? "" : "Search"));
+      } else if (e.key === "Escape") {
+        setActiveModal("");
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   return (
     <div className={"shell " + (sidebarToggled ? "collapsed" : "")}>
@@ -184,7 +211,11 @@ export function Shell({
           <div className="flex-1" />
           <button
             className="header-search-btn"
-            onClick={() => setActiveModal("Search")}
+            onClick={() => {
+              setSearchQuery("");
+              setSelectedIndex(0);
+              setActiveModal("Search");
+            }}
             aria-label="Global search"
           >
             <Search />
@@ -197,7 +228,9 @@ export function Shell({
             onClick={() => setActiveModal("Notifications")}
           >
             <Bell />
-            <i className="absolute right-1.5 top-1.5 rounded-full size-2 bg-[#c2412d]" />
+            {hasAlert && (
+              <i className="absolute right-1.5 top-1.5 rounded-full size-2 bg-[#c2412d]" />
+            )}
           </button>
           <span className="badge">
             <i className="size-1.5 rounded-full bg-[#c2412d]" />
@@ -212,6 +245,8 @@ export function Shell({
             <div
               className="panel stack"
               role="dialog"
+              aria-modal="true"
+              aria-label={activeModal}
               onClick={(e) => e.stopPropagation()}
             >
               <div className="row between">
@@ -230,24 +265,53 @@ export function Shell({
                     autoFocus
                     placeholder="Jump to pages, customers, or campaigns…"
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setSelectedIndex(0);
+                    }}
+                    onKeyDown={(e) => {
+                      if (!filteredLinks.length) return;
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setSelectedIndex((i) => (i + 1) % filteredLinks.length);
+                      } else if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setSelectedIndex(
+                          (i) =>
+                            (i - 1 + filteredLinks.length) %
+                            filteredLinks.length,
+                        );
+                      } else if (e.key === "Enter") {
+                        e.preventDefault();
+                        const target =
+                          filteredLinks[selectedIndex] ?? filteredLinks[0];
+                        if (target) {
+                          setActiveModal("");
+                          router.push(target[1]);
+                        }
+                      }
+                    }}
                   />
                   <div className="flex flex-col gap-1">
-                    {links
-                      .filter(([label]) =>
-                        label.toLowerCase().includes(searchQuery.toLowerCase()),
-                      )
-                      .slice(0, 10)
-                      .map(([label, href]) => (
-                        <Link
-                          className="link rounded-lg px-3 py-2 hover:bg-[#f5efe6] hover:no-underline"
-                          key={href}
-                          href={href}
-                          onClick={() => setActiveModal("")}
-                        >
-                          {label}
-                        </Link>
-                      ))}
+                    {filteredLinks.map(([label, href], i) => (
+                      <Link
+                        className={
+                          "link rounded-lg px-3 py-2 hover:bg-[#f5efe6] hover:no-underline" +
+                          (i === selectedIndex ? " bg-[#f5efe6]" : "")
+                        }
+                        key={href}
+                        href={href}
+                        onMouseEnter={() => setSelectedIndex(i)}
+                        onClick={() => setActiveModal("")}
+                      >
+                        {label}
+                      </Link>
+                    ))}
+                    {!filteredLinks.length && (
+                      <p className="px-3 py-4 text-xs text-center">
+                        No matching pages, campaigns, or customers.
+                      </p>
+                    )}
                   </div>
                 </>
               ) : (
