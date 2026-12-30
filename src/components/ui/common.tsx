@@ -108,15 +108,38 @@ export function Select({
   );
 }
 
+type SortPrimitive = string | number | null | undefined;
+
+function compareSortValues(
+  a: SortPrimitive,
+  b: SortPrimitive,
+  descending: boolean,
+) {
+  const aMissing = a === null || a === undefined || a === "";
+  const bMissing = b === null || b === undefined || b === "";
+  if (aMissing && bMissing) return 0;
+  if (aMissing) return 1;
+  if (bMissing) return -1;
+  const order =
+    typeof a === "number" && typeof b === "number"
+      ? a - b
+      : String(a).localeCompare(String(b), undefined, { numeric: true });
+  return order * (descending ? -1 : 1);
+}
+
 export function Table<T>({
   items,
   columns,
   search,
+  sortBy,
+  rowKey,
   size = 12,
 }: {
   items: T[];
   columns: Record<string, (t: T) => ReactNode>;
   search?: (t: T) => string;
+  sortBy?: Partial<Record<string, (t: T) => SortPrimitive>>;
+  rowKey?: (t: T, index: number) => string;
   size?: number;
 }) {
   const [query, setQuery] = useState(""),
@@ -140,16 +163,20 @@ export function Table<T>({
         !queryLower || search?.(item).toLowerCase().includes(queryLower),
     );
     if (sortColumn && columns[sortColumn]) {
-      const sortFn = columns[sortColumn];
-      return filtered.toSorted(
-        (a, b) =>
-          String(sortFn(a)).localeCompare(String(sortFn(b)), undefined, {
-            numeric: true,
-          }) * (descending ? -1 : 1),
-      );
+      const explicitSort = sortBy?.[sortColumn];
+      const fallbackRender = columns[sortColumn];
+      return filtered.toSorted((a, b) => {
+        const av = explicitSort
+          ? explicitSort(a)
+          : (fallbackRender(a) as SortPrimitive);
+        const bv = explicitSort
+          ? explicitSort(b)
+          : (fallbackRender(b) as SortPrimitive);
+        return compareSortValues(av, bv, descending);
+      });
     }
     return filtered;
-  }, [items, debouncedQuery, search, sortColumn, descending, columns]);
+  }, [items, debouncedQuery, search, sortColumn, descending, columns, sortBy]);
 
   const currentPage = Math.min(
     page,
@@ -176,33 +203,51 @@ export function Table<T>({
         <table>
           <thead>
             <tr>
-              {Object.keys(columns).map((col) => (
-                <th key={col}>
-                  {items.length &&
-                  ["string", "number"].includes(
-                    typeof columns[col](items[0]),
-                  ) ? (
-                    <button
-                      className="inline-flex items-center gap-1.5 uppercase tracking-wider hover:text-[#1c1917]"
-                      onClick={() => {
-                        setDescending(sortColumn === col && !descending);
-                        setSortColumn(col);
-                      }}
-                    >
-                      {col} <ArrowUpDown className="inline size-3" />
-                    </button>
-                  ) : (
-                    col
-                  )}
-                </th>
-              ))}
+              {Object.keys(columns).map((col) => {
+                const isSortable =
+                  Boolean(sortBy?.[col]) ||
+                  (items.length > 0 &&
+                    ["string", "number"].includes(
+                      typeof columns[col](items[0]),
+                    ));
+                const isActive = sortColumn === col;
+                return (
+                  <th
+                    key={col}
+                    aria-sort={
+                      isActive
+                        ? descending
+                          ? "descending"
+                          : "ascending"
+                        : undefined
+                    }
+                  >
+                    {isSortable ? (
+                      <button
+                        className={
+                          "inline-flex items-center gap-1.5 uppercase tracking-wider hover:text-[#1c1917]" +
+                          (isActive ? " text-[#c2412d]" : "")
+                        }
+                        onClick={() => {
+                          setDescending(isActive && !descending);
+                          setSortColumn(col);
+                        }}
+                      >
+                        {col} <ArrowUpDown className="inline size-3" />
+                      </button>
+                    ) : (
+                      col
+                    )}
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody>
             {rows
               .slice(currentPage * size, currentPage * size + size)
               .map((item, i) => (
-                <tr key={i}>
+                <tr key={rowKey ? rowKey(item, i) : i}>
                   {Object.entries(columns).map(([col, renderCell]) => (
                     <td key={col}>{renderCell(item)}</td>
                   ))}

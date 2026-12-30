@@ -2,6 +2,7 @@
 import { matches } from "@/lib/segments";
 import Link from "next/link";
 import { useMemo, useState } from "react";
+import { Plus, X } from "lucide-react";
 import { categories, strategies, type Profile } from "@/lib/customers";
 import { channels, find } from "@/lib/model";
 import { Panel, Select, Table, Action } from "./ui/common";
@@ -112,9 +113,20 @@ export function Customers({ id }: { id?: string }) {
       >
         <Table
           items={rows}
+          rowKey={(c) => c.id}
           search={(c) =>
             [c.name, c.city, c.email, c.phone, ...c.tags].join(" ")
           }
+          sortBy={{
+            Customer: (c) => c.name,
+            Status: (c) =>
+              c.suppressed ? 0 : c.consent.length ? 2 : 1,
+            Lifecycle: (c) => c.stage,
+            Orders: (c) => c.count,
+            Lifetime: (c) => c.spend,
+            "Last active": (c) => c.active,
+            Language: (c) => c.language,
+          }}
           columns={{
             Customer: (c) => (
               <Link className="link" href={"/dashboard/customers/" + c.id}>
@@ -144,6 +156,15 @@ export function Customers({ id }: { id?: string }) {
         </p>
         <Table
           items={rfmRows}
+          rowKey={(r) => r.name}
+          sortBy={{
+            Stage: (r) => r.i,
+            Customers: (r) => r.count,
+            Movement: (r) => r.movement,
+            Revenue: (r) => r.revenue,
+            AOV: (r) => r.aov,
+            Frequency: (r) => Number(r.frequency),
+          }}
           columns={{
             Stage: (r) => (
               <span
@@ -190,8 +211,15 @@ export function Customers({ id }: { id?: string }) {
 
 function Customer({ c }: { c: Profile }) {
   const { db, when, cash, save } = useWorkspace();
+  const [newTag, setNewTag] = useState("");
   const updateCustomer = (fields: object) =>
     save("customer", { id: c.id, ...fields }, "Preferences updated");
+  async function addTag(e: React.FormEvent) {
+    e.preventDefault();
+    const cleaned = newTag.trim();
+    if (!cleaned) return;
+    if (await updateCustomer({ tags: [...c.tags, cleaned] })) setNewTag("");
+  }
   const memberSegments = useMemo(
     () => db.segments.filter((s) => matches(c, s.rule, db)),
     [db, c],
@@ -266,9 +294,43 @@ function Customer({ c }: { c: Profile }) {
               <br />
               Window activity: <b className="mono">{c.frequency}</b> orders in{" "}
               {db.settings.rfm} days
-              <br />
-              Tags: {c.tags.join(", ") || "None"}
             </p>
+            <div className="stack !gap-2">
+              <span className="text-xs font-semibold text-[#524b44]">Tags</span>
+              <div className="row !gap-1.5">
+                {c.tags.map((tag) => (
+                  <span key={tag} className="badge badge-neutral !gap-1.5">
+                    {tag}
+                    <button
+                      type="button"
+                      aria-label={`Remove tag ${tag}`}
+                      className="hover:text-[#b42318]"
+                      onClick={() =>
+                        updateCustomer({
+                          tags: c.tags.filter((existing) => existing !== tag),
+                        })
+                      }
+                    >
+                      <X className="!size-3" />
+                    </button>
+                  </span>
+                ))}
+                {!c.tags.length && <span className="text-xs">No tags</span>}
+              </div>
+              <form className="row !gap-2" onSubmit={addTag}>
+                <input
+                  aria-label="Add customer tag"
+                  placeholder="Add tag (e.g. Back-in-stock)…"
+                  value={newTag}
+                  onChange={(e) => setNewTag(e.target.value)}
+                  className="flex-1 max-w-60"
+                />
+                <Button type="submit" variant="outline" disabled={!newTag.trim()}>
+                  <Plus />
+                  Add tag
+                </Button>
+              </form>
+            </div>
             <Select
               label="Preferred language"
               options={["English", "Hindi", "Hinglish"]}

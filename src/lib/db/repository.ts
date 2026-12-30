@@ -101,6 +101,18 @@ async function writeRows(
         .map((c) => sql`${sql.identifier(c)}=excluded.${sql.identifier(c)}`),
       sql`, `,
     );
+  const currentIds = new Set(state[key].map((item) => item.id));
+  const removedIds: string[] = [];
+  for (const compositeKey of before.keys()) {
+    if (!compositeKey.startsWith(key)) continue;
+    const recordId = compositeKey.slice(key.length);
+    if (!currentIds.has(recordId)) removedIds.push(recordId);
+  }
+  if (removedIds.length) {
+    await tx.execute(
+      sql`delete from ${name} where workspace=${state.workspace} and id in (select jsonb_array_elements_text(${JSON.stringify(removedIds)}::jsonb)::uuid)`,
+    );
+  }
   const rows = state[key]
     .filter((x) => before.get(key + x.id) !== JSON.stringify(x))
     .map((row) => {
@@ -296,6 +308,7 @@ async function project(tx: Tx, state: Store, type: string) {
       "seed",
       "settings",
       "segment",
+      "deleteSegment",
       "customer",
       "launch",
       "simulate",

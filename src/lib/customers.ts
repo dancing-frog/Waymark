@@ -133,6 +133,7 @@ export function preference(db: Store, input: unknown) {
         suppressed: z.boolean().optional(),
         channel: z.enum(channels).optional(),
         allowed: z.boolean().optional(),
+        tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
       })
       .parse(input),
     c = find(db.customers, p.id);
@@ -147,5 +148,6 @@ export function preference(db: Store, input: unknown) {
     });
   if (p.language) c.language = p.language;
   if (p.suppressed !== undefined) c.suppressed = p.suppressed;
+  if (p.tags !== undefined) c.tags = [...new Set(p.tags)];
   c.active = db.now;
 }

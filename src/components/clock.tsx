@@ -4,6 +4,7 @@ import { Clock3, Play, FastForward, Pause } from "lucide-react";
 import { useWorkspace } from "./context";
 import { Button } from "./ui/button";
 import { Panel, Table, Action } from "./ui/common";
+import { ConfirmDialog } from "./ui/dialog";
 import type { Campaign } from "@/lib/model";
 
 export function Clock() {
@@ -97,6 +98,10 @@ export function Clock() {
 
 export function Execution({ c }: { c: Campaign }) {
   const { db, when, save, people, cash } = useWorkspace();
+  const [pendingAction, setPendingAction] = useState<{
+    status: string;
+    label: string;
+  } | null>(null);
   const rows = useMemo(
     () => db.recipients.filter((r) => r.campaign === c.id),
     [db.recipients, c.id],
@@ -109,6 +114,11 @@ export function Execution({ c }: { c: Campaign }) {
     () => new Map(people.map((p) => [p.id, p.name])),
     [people],
   );
+  const lastEventByCustomer = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const ev of events) map.set(ev.customer, ev.kind);
+    return map;
+  }, [events]);
 
   return (
     <>
@@ -132,10 +142,7 @@ export function Execution({ c }: { c: Campaign }) {
             <Button
               key={status}
               variant={status === "Cancelled" ? "danger" : "outline"}
-              onClick={() =>
-                confirm(label + " campaign?") &&
-                save("transition", { campaign: c.id, status })
-              }
+              onClick={() => setPendingAction({ status, label })}
             >
               {label}
             </Button>
@@ -146,11 +153,48 @@ export function Execution({ c }: { c: Campaign }) {
           </Action>
         )}
       </div>
+      <ConfirmDialog
+        open={pendingAction !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingAction(null);
+        }}
+        title={pendingAction ? `${pendingAction.label} campaign?` : ""}
+        description={
+          pendingAction?.status === "Cancelled"
+            ? "Pending and claimed jobs for this campaign will be cancelled and will not send."
+            : `Update "${c.name}" to ${pendingAction?.status ?? ""}.`
+        }
+        confirmLabel={
+          pendingAction?.status === "Cancelled"
+            ? "Cancel campaign"
+            : (pendingAction?.label ?? "Confirm")
+        }
+        cancelLabel={pendingAction?.status === "Cancelled" ? "Keep" : "Cancel"}
+        variant={pendingAction?.status === "Cancelled" ? "danger" : "default"}
+        onConfirm={async () => {
+          if (pendingAction)
+            await save("transition", {
+              campaign: c.id,
+              status: pendingAction.status,
+            });
+        }}
+      />
       <Clock />
       <Panel title="Simulated recipients">
         <Table
           items={rows}
+          rowKey={(r) => r.id}
           search={(r) => names.get(r.customer) ?? ""}
+          sortBy={{
+            Customer: (r) => names.get(r.customer) ?? "",
+            Arm: (r) => r.arm,
+            Outcome: (r) =>
+              r.reason ||
+              (r.arm === "Control"
+                ? "Holdout"
+                : (lastEventByCustomer.get(r.customer) ?? "")),
+            Cost: (r) => r.cost,
+          }}
           columns={{
             Customer: (r) => names.get(r.customer),
             Arm: (r) => r.arm,
@@ -158,7 +202,7 @@ export function Execution({ c }: { c: Campaign }) {
               r.reason ||
               (r.arm === "Control"
                 ? "Holdout"
-                : events.findLast((e) => e.customer === r.customer)?.kind),
+                : lastEventByCustomer.get(r.customer)),
             Cost: (r) => cash(r.cost),
             Message: (r) => r.message,
           }}
@@ -167,6 +211,12 @@ export function Execution({ c }: { c: Campaign }) {
       <Panel title="Event timeline">
         <Table
           items={[...events].reverse()}
+          rowKey={(e) => e.id}
+          sortBy={{
+            Time: (e) => e.at,
+            Customer: (e) => names.get(e.customer) ?? "",
+            Event: (e) => e.kind,
+          }}
           columns={{
             Time: (e) => when(e.at, true),
             Customer: (e) => names.get(e.customer),

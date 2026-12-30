@@ -1,12 +1,15 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
-import { channels, type Settings as Options } from "@/lib/model";
+import { useEffect, useRef, useState } from "react";
+import { Download, Upload } from "lucide-react";
+import { channels, type Settings as Options, type Store } from "@/lib/model";
+import { parseSnapshot } from "@/lib/storage";
 import { tones, languages } from "@/lib/templates";
 import { authClient } from "@/lib/auth-client";
 import { useWorkspace } from "./context";
 import { Panel, Action, Select } from "./ui/common";
 import { Button } from "./ui/button";
+import { ConfirmDialog } from "./ui/dialog";
 import { Clock } from "./clock";
 
 export function Settings() {
@@ -18,9 +21,35 @@ function SettingsForm() {
   const router = useRouter();
   const { db, role, save, demo, groq, api, notify } = useWorkspace(),
     [s, setSettings] = useState(db.settings),
+    [showResetDialog, setShowResetDialog] = useState(false),
+    [pendingImport, setPendingImport] = useState<Store | null>(null),
+    fileInputRef = useRef<HTMLInputElement>(null),
     [memberships, setMemberships] = useState<
       { workspace: string; name: string }[]
     >([]);
+
+  function exportWorkspace() {
+    const url = URL.createObjectURL(
+      new Blob([JSON.stringify(db, null, 2)], { type: "application/json" }),
+    );
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `waymark-${db.settings.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.json`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function onImportFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const parsed = parseSnapshot(JSON.parse(await file.text()));
+      setPendingImport(parsed);
+    } catch {
+      notify("Invalid Waymark workspace JSON file.");
+    }
+  }
 
   useEffect(() => {
     if (!demo)
@@ -155,6 +184,17 @@ function SettingsForm() {
         <label className="row mt-4 surface-warm p-3.5">
           <input
             type="checkbox"
+            checked={s.deferQuiet}
+            onChange={() =>
+              setSettings({ ...s, deferQuiet: !s.deferQuiet })
+            }
+          />
+          Defer campaign sends during quiet hours until wake time (instead of
+          skipping)
+        </label>
+        <label className="row mt-3 surface-warm p-3.5">
+          <input
+            type="checkbox"
             checked={s.approval}
             onChange={() => setSettings({ ...s, approval: !s.approval })}
           />
@@ -265,31 +305,82 @@ function SettingsForm() {
       <Clock />
 
       {demo && (
-        <Panel
-          title="Danger zone"
-          className="border-[#f2c8c3] bg-[#fffaf9]"
-        >
-          <div className="row between">
-            <p className="text-xs">
-              Restore the seeded Loom & Kiln fixtures and discard all local
-              IndexedDB changes.
-            </p>
-            <Button
-              variant="danger"
-              onClick={async () => {
-                if (
-                  confirm(
-                    "Reset this demo workspace? All local changes will be lost.",
-                  ) &&
-                  (await save("reset"))
-                )
-                  router.push("/demo");
-              }}
-            >
-              Reset demo workspace
-            </Button>
-          </div>
-        </Panel>
+        <>
+          <Panel title="Demo snapshots">
+            <div className="row between">
+              <p className="text-xs">
+                Export or restore a complete fictional workspace JSON snapshot
+                to share scenarios across browsers.
+              </p>
+              <div className="row">
+                <Button variant="outline" onClick={exportWorkspace}>
+                  <Download />
+                  Export JSON
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Upload />
+                  Import JSON
+                </Button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="application/json"
+                  className="hidden"
+                  onChange={onImportFile}
+                />
+              </div>
+            </div>
+          </Panel>
+          <Panel title="Danger zone" className="border-[#f2c8c3] bg-[#fffaf9]">
+            <div className="row between">
+              <p className="text-xs">
+                Restore the seeded Loom & Kiln fixtures and discard all local
+                IndexedDB changes.
+              </p>
+              <Button variant="danger" onClick={() => setShowResetDialog(true)}>
+                Reset demo workspace
+              </Button>
+            </div>
+          </Panel>
+          <ConfirmDialog
+            open={showResetDialog}
+            onOpenChange={setShowResetDialog}
+            title="Reset demo workspace?"
+            description="All local campaigns, segments, journeys, and customer changes in IndexedDB will be discarded and replaced with seeded fixtures."
+            confirmLabel="Confirm reset"
+            variant="danger"
+            onConfirm={async () => {
+              if (await save("reset", undefined, "Workspace reset"))
+                router.push("/demo");
+            }}
+          />
+          <ConfirmDialog
+            open={pendingImport !== null}
+            onOpenChange={(open) => {
+              if (!open) setPendingImport(null);
+            }}
+            title="Import workspace snapshot?"
+            description={
+              pendingImport
+                ? `Replace the local demo workspace with "${pendingImport.settings.name}" (${pendingImport.customers.length} customers, ${pendingImport.campaigns.length} campaigns).`
+                : ""
+            }
+            confirmLabel="Import snapshot"
+            onConfirm={async () => {
+              if (pendingImport) {
+                await save(
+                  "importSnapshot",
+                  pendingImport,
+                  "Workspace imported",
+                );
+                setPendingImport(null);
+              }
+            }}
+          />
+        </>
       )}
     </>
   );

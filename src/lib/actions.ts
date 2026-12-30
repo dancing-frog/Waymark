@@ -1,9 +1,14 @@
 import { preferences } from "./model";
 import { z } from "zod";
-import { saveJourney, enroll } from "./journeys";
+import { saveJourney, deleteJourney, enroll } from "./journeys";
 import { launch, transition, simulate } from "./execution";
-import { saveDraft, saveTemplate } from "./templates";
-import { saveSegment } from "./segments";
+import {
+  saveDraft,
+  deleteDraft,
+  saveTemplate,
+  deleteTemplate,
+} from "./templates";
+import { saveSegment, deleteSegment } from "./segments";
 import type { Store } from "./model";
 import { preference } from "./customers";
 export function apply(db: Store, type: string, input: unknown) {
@@ -39,6 +44,8 @@ export function apply(db: Store, type: string, input: unknown) {
     }
     case "workflow":
       return saveJourney(db, input);
+    case "deleteWorkflow":
+      return deleteJourney(db, input);
     case "enroll":
       enroll(db, input);
       return simulate(db, {});
@@ -49,11 +56,18 @@ export function apply(db: Store, type: string, input: unknown) {
     case "simulate":
       return simulate(db, input);
     case "draft":
-      return saveDraft(db, input);
+      saveDraft(db, input);
+      return;
+    case "deleteDraft":
+      return deleteDraft(db, input);
     case "template":
       return saveTemplate(db, input);
+    case "deleteTemplate":
+      return deleteTemplate(db, input);
     case "segment":
       return saveSegment(db, input);
+    case "deleteSegment":
+      return deleteSegment(db, input);
     case "customer":
       return preference(db, input);
     default:

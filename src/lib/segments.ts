@@ -1,5 +1,6 @@
 import {
   operators,
+  id,
   type Rule,
   type Store,
   type Draft,
@@ -149,6 +150,26 @@ export function saveSegment(db: Store, input: unknown) {
   const s = segment.parse(input);
   validate(s.rule);
   db.segments = [s, ...db.segments.filter((x) => x.id !== s.id)];
+}
+export function deleteSegment(db: Store, input: unknown) {
+  const segId = id.parse(input);
+  find(db.segments, segId);
+  const inCampaign = db.campaigns.some(
+    (c) =>
+      !["Cancelled", "Archived"].includes(c.status) &&
+      (c.segment === segId || c.exclude.includes(segId)),
+  );
+  if (inCampaign)
+    throw Error("Segment is referenced by an active or draft campaign");
+  const inWorkflow = db.workflows.some(
+    (w) =>
+      w.active &&
+      w.versions
+        .at(-1)
+        ?.some((step) => step.type.includes("segment") && step.value === segId),
+  );
+  if (inWorkflow) throw Error("Segment is referenced by an active journey");
+  db.segments = db.segments.filter((x) => x.id !== segId);
 }
 const formatters = new Map<string, Intl.DateTimeFormat>();
 export function quiet(at: number, zone: string, start: number, end: number) {

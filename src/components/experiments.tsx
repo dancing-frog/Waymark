@@ -1,4 +1,5 @@
 "use client";
+import { useMemo } from "react";
 import Link from "next/link";
 import { experiment, outcomes, pct } from "@/lib/experiments";
 import { useWorkspace } from "./context";
@@ -12,13 +13,57 @@ function statusTone(status: string) {
   return "badge";
 }
 
+function IntervalBar({
+  lower,
+  upper,
+  lift,
+}: {
+  lower: number;
+  upper: number;
+  lift: number;
+}) {
+  const maxAbs = Math.max(0.05, Math.abs(lower), Math.abs(upper));
+  const toPct = (v: number) => ((v + maxAbs) / (2 * maxAbs)) * 100;
+  const left = Math.max(0, Math.min(100, toPct(lower)));
+  const right = Math.max(0, Math.min(100, toPct(upper)));
+  const point = Math.max(0, Math.min(100, toPct(lift)));
+  const tone =
+    lower > 0 ? "#2f6b4f" : upper < 0 ? "#b42318" : "#b47412";
+
+  return (
+    <div
+      className="relative h-4 w-28 rounded bg-[#efe9df]"
+      title={`95% CI: ${pct(lower)} to ${pct(upper)} (point: ${pct(lift)})`}
+    >
+      <div
+        className="absolute top-0 bottom-0 w-px bg-[#8c8277]"
+        style={{ left: "50%" }}
+      />
+      <div
+        className="absolute top-1.5 h-1 rounded-full"
+        style={{
+          left: `${left}%`,
+          width: `${Math.max(2, right - left)}%`,
+          backgroundColor: tone,
+        }}
+      />
+      <div
+        className="absolute top-1 size-2 -translate-x-1/2 rounded-full"
+        style={{ left: `${point}%`, backgroundColor: tone }}
+      />
+    </div>
+  );
+}
+
 export function Experiments({ id }: { id?: string }) {
-  const { db, cash } = useWorkspace(),
-    idx = outcomes(db),
-    rows = db.campaigns
+  const { db, cash } = useWorkspace();
+  const rows = useMemo(() => {
+    const idx = outcomes(db);
+    return db.campaigns
       .filter((c) => c.experiment)
-      .map((c) => ({ c, ...experiment(db, c, idx) })),
-    row = rows.find((x) => x.c.id === id);
+      .map((c) => ({ c, ...experiment(db, c, idx) }));
+  }, [db]);
+  const row = rows.find((x) => x.c.id === id);
 
   if (!row)
     return (
@@ -27,7 +72,8 @@ export function Experiments({ id }: { id?: string }) {
           <div>
             <h1>Experiments</h1>
             <p className="text-xs mt-1">
-              Randomized holdout comparisons and Wilson confidence intervals
+              Randomized holdout comparisons, SRM checks, and Wilson / Welch
+              confidence intervals
             </p>
           </div>
           <Action to="/dashboard/campaigns/new">New experiment</Action>
@@ -35,7 +81,16 @@ export function Experiments({ id }: { id?: string }) {
         <Panel title="Controlled campaigns">
           <Table
             items={rows}
-            search={(r) => r.c.name}
+            rowKey={(r) => r.c.id}
+            search={(r) => r.c.name + " " + r.status}
+            sortBy={{
+              Campaign: (r) => r.c.name,
+              Status: (r) => r.status,
+              Treatment: (r) => r.t.n,
+              Control: (r) => r.control.n,
+              Lift: (r) => r.delta?.lift ?? null,
+              "Incremental revenue": (r) => r.delta?.revenue ?? null,
+            }}
             columns={{
               Campaign: (r) => (
                 <Link
@@ -45,7 +100,9 @@ export function Experiments({ id }: { id?: string }) {
                   {r.c.name}
                 </Link>
               ),
-              Status: (r) => <span className={statusTone(r.status)}>{r.status}</span>,
+              Status: (r) => (
+                <span className={statusTone(r.status)}>{r.status}</span>
+              ),
               Treatment: (r) => r.t.n,
               Control: (r) => r.control.n,
               Lift: (r) => pct(r.delta?.lift ?? null),
@@ -58,12 +115,22 @@ export function Experiments({ id }: { id?: string }) {
       </>
     );
 
-  const { arms, c, status, delta, t } = row;
+  const { arms, c, status, delta, ab, srm, t } = row;
   return (
     <>
       <div className="row between">
-        <h1>{c.name}</h1>
-        <span className={statusTone(status)}>{status}</span>
+        <div>
+          <h1>{c.name}</h1>
+          <p className="text-xs mt-1">
+            {c.channel} · {c.objective} · {c.window}-day observation window
+          </p>
+        </div>
+        <div className="row">
+          <Action secondary to={"/dashboard/campaigns/" + c.id}>
+            Campaign execution
+          </Action>
+          <span className={statusTone(status)}>{status}</span>
+        </div>
       </div>
       <Panel title={c.hypothesis}>
         <div className="stack">
@@ -80,7 +147,28 @@ export function Experiments({ id }: { id?: string }) {
               Split: {c.control}% control / {c.split}% A /{" "}
               {100 - c.control - c.split}% B
             </span>
+            {srm && (
+              <span
+                className={
+                  srm.mismatch
+                    ? "badge badge-danger mono"
+                    : "badge badge-olive mono"
+                }
+                title={`Observed split: ${srm.actual.map((v) => v.toFixed(1) + "%").join(" / ")} · chi² = ${srm.chiSquare.toFixed(2)}, p = ${srm.pValue.toFixed(3)}`}
+              >
+                {srm.mismatch
+                  ? `SRM warning (p=${srm.pValue.toFixed(3)})`
+                  : `SRM OK (p=${srm.pValue.toFixed(2)})`}
+              </span>
+            )}
           </div>
+          {srm?.mismatch && (
+            <p className="text-xs text-[#b42318] font-medium">
+              Sample Ratio Mismatch detected: observed arm proportions (
+              {srm.actual.map((v) => v.toFixed(1) + "%").join(" / ")}) deviate
+              significantly from configured split ({srm.expected.join(" / ")}%).
+            </p>
+          )}
           <div className="cols">
             <div className="surface-warm p-4">
               <span className="mono text-[11px] uppercase tracking-wider text-[#6b6258] block mb-1.5">
@@ -100,6 +188,7 @@ export function Experiments({ id }: { id?: string }) {
       <Panel title="Assignment and outcomes">
         <Table
           items={arms}
+          rowKey={(r) => r.arm}
           columns={{
             Arm: (r) => r.arm,
             Assigned: (r) => r.n,
@@ -108,6 +197,8 @@ export function Experiments({ id }: { id?: string }) {
             Conversion: (r) => pct(r.rate),
             "95% CI": (r) => r.ci?.map(pct).join(" – ") ?? "—",
             "Net / assigned": (r) => (r.rpc === null ? "—" : cash(r.rpc)),
+            "RPC 95% CI": (r) =>
+              r.rpcCi ? `${cash(r.rpcCi[0])} – ${cash(r.rpcCi[1])}` : "—",
             "Contribution / assigned": (r) =>
               r.contribution === null ? "—" : cash(r.contribution),
             "Opt-out": (r) => pct(r.unsub),
@@ -118,9 +209,20 @@ export function Experiments({ id }: { id?: string }) {
       <Panel title="Estimated incrementality vs. control">
         <Table
           items={arms.slice(1)}
+          rowKey={(r) => r.arm}
           columns={{
             Arm: (r) => r.arm,
             "Absolute lift": (r) => pct(r.delta?.lift ?? null),
+            "95% interval": (r) =>
+              r.delta ? (
+                <IntervalBar
+                  lower={r.delta.lower}
+                  upper={r.delta.upper}
+                  lift={r.delta.lift}
+                />
+              ) : (
+                "—"
+              ),
             "95% difference interval": (r) =>
               r.delta ? pct(r.delta.lower) + " to " + pct(r.delta.upper) : "—",
             "Relative lift": (r) => pct(r.delta?.relative ?? null),
@@ -138,6 +240,49 @@ export function Experiments({ id }: { id?: string }) {
           evidence of a conversion improvement. Intervals are exploratory and
           unadjusted for multiple comparisons.
         </p>
+      </Panel>
+      <Panel title="Variant B vs. Variant A (head-to-head)">
+        {ab ? (
+          <div className="stack">
+            <div className="metric-grid">
+              <div className="metric-cell">
+                <span>Conversion lift (B − A)</span>
+                <b>{pct(ab.lift)}</b>
+              </div>
+              <div className="metric-cell">
+                <span>95% Newcombe interval</span>
+                <b>
+                  {pct(ab.lower)} to {pct(ab.upper)}
+                </b>
+              </div>
+              <div className="metric-cell">
+                <span>RPC delta (B − A)</span>
+                <b>{cash(ab.rpcDelta)}</b>
+              </div>
+              <div className="metric-cell">
+                <span>RPC 95% Welch CI</span>
+                <b>
+                  {ab.rpcLower !== null && ab.rpcUpper !== null
+                    ? `${cash(ab.rpcLower)} to ${cash(ab.rpcUpper)}`
+                    : "—"}
+                </b>
+              </div>
+              <div className="metric-cell">
+                <span>Contribution / shopper (B − A)</span>
+                <b>{cash(ab.contributionDelta)}</b>
+              </div>
+            </div>
+            <div className="row">
+              <span className="text-xs">Conversion difference vs. zero:</span>
+              <IntervalBar lower={ab.lower} upper={ab.upper} lift={ab.lift} />
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs">
+            Need assigned shoppers in both Variant A and Variant B to compare
+            variants head-to-head.
+          </p>
+        )}
       </Panel>
       <Panel title="Treatment economics">
         <div className="metric-grid mb-4">

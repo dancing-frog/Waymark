@@ -6,9 +6,14 @@ export function permitted(role: string, action: string, approval: boolean) {
     !["settings", "reset", "members"].includes(action) &&
     !(
       approval &&
-      ["enroll", "launch", "workflow", "transition", "simulate"].includes(
-        action,
-      )
+      [
+        "enroll",
+        "launch",
+        "workflow",
+        "deleteWorkflow",
+        "transition",
+        "simulate",
+      ].includes(action)
     )
   );
 }

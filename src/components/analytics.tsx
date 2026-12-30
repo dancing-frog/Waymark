@@ -427,8 +427,18 @@ export default function Analytics({ full = false }: { full?: boolean }) {
       >
         <Table
           items={comparison}
+          rowKey={(x) => x.id}
           size={5}
           search={(x) => x.name}
+          sortBy={{
+            Campaign: (x) => x.name,
+            Channel: (x) => x.channel,
+            Sent: (x) => x.messages,
+            Conversions: (x) => x.conversions,
+            Rate: (x) => x.rate,
+            Attributed: (x) => x.revenue,
+            Lift: (x) => x.lift,
+          }}
           columns={{
             Campaign: (x) => (
               <Link className="link" href={"/dashboard/campaigns/" + x.id}>
@@ -488,7 +498,19 @@ export default function Analytics({ full = false }: { full?: boolean }) {
             </p>
             <Table
               items={comparison}
+              rowKey={(x) => x.id}
               size={6}
+              sortBy={{
+                Campaign: (x) => x.name,
+                Gross: (x) => x.gross,
+                Discount: (x) => x.discount,
+                Refunds: (x) => x.refund,
+                Net: (x) => x.revenue,
+                COGS: (x) => x.cogs,
+                Messaging: (x) => x.messaging,
+                AI: (x) => x.ai,
+                Contribution: (x) => x.attributedContribution,
+              }}
               columns={{
                 Campaign: (x) => x.name,
                 Gross: (x) => cash(x.gross),
@@ -554,6 +576,11 @@ export default function Analytics({ full = false }: { full?: boolean }) {
       <Panel title="Scheduled campaigns">
         <Table
           items={db.campaigns.filter((c) => c.status === "Scheduled")}
+          rowKey={(c) => c.id}
+          sortBy={{
+            Campaign: (c) => c.name,
+            Start: (c) => c.start,
+          }}
           columns={{
             Campaign: (c) => c.name,
             Start: (c) => when(c.start, true),

@@ -164,6 +164,14 @@ export function saveJourney(db: Store, input: unknown) {
     ...db.workflows.filter((x) => x.id !== w.id),
   ];
 }
+export function deleteJourney(db: Store, input: unknown) {
+  const workflowId = id.parse(input);
+  const existing = find(db.workflows, workflowId);
+  if (existing.active) throw Error("Deactivate a journey before deleting it");
+  if (db.enrollments.some((e) => e.workflow === workflowId))
+    throw Error("Journeys with enrollment history cannot be deleted");
+  db.workflows = db.workflows.filter((x) => x.id !== workflowId);
+}
 export function triggered(db: Store, p: Profile, t: Step) {
   switch (t.type) {
     case "Cart abandoned":

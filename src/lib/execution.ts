@@ -14,7 +14,7 @@ import {
   day,
 } from "./model";
 import { profiles, type Profile } from "./customers";
-import { audience, exclusion, matches } from "./segments";
+import { audience, exclusion, matches, quiet } from "./segments";
 import { checkOffer, render, saveDraft } from "./templates";
 const DEFAULT_JOB_BATCH_SIZE = 50;
 const DEFAULT_MAX_JOB_ATTEMPTS = 3;
@@ -86,24 +86,45 @@ export function transition(db: Store, input: unknown) {
       .forEach((r) => (r.reason = "Cancelled"));
   }
 }
-function dispatch(db: Store, j: Job, p: Profile) {
+function nextNonQuietTime(at: number, db: Store, c: Draft) {
+  const s = db.settings;
+  for (let offset = 1; offset <= 24; offset++) {
+    const candidate = at + offset * hour;
+    if (
+      !quiet(candidate, s.zone, s.quiet, s.wake) &&
+      !quiet(candidate, c.zone, c.quiet, c.wake)
+    )
+      return candidate;
+  }
+  return null;
+}
+
+function dispatch(db: Store, j: Job, p: Profile): boolean {
   const c = find(db.campaigns, j.campaign!),
     r = db.recipients.find((r) => r.campaign === c.id && r.customer === p.id);
   if (!r || r.reason !== "Scheduled" || !c.approved || c.status !== "Running")
-    return;
+    return false;
   const s = db.settings,
     key = db.seed + c.id + p.id;
-  r.reason =
+  if (db.now >= r.at + c.window * day) {
+    r.reason = "Window closed";
+    return false;
+  }
+  const reason =
     exclusion(db, p, c.channel, c) ||
     (!matches(p, c.rule, db)
       ? "Audience changed"
       : c.discount > s.discount
         ? "Discount limit"
         : "");
-  if (db.now >= r.at + c.window * day) {
-    r.reason = "Window closed";
-    return;
+  if (reason === "Quiet hours" && s.deferQuiet) {
+    const nextDue = nextNonQuietTime(db.now, db, c);
+    if (nextDue !== null && nextDue < r.at + c.window * day) {
+      j.due = nextDue;
+      return true;
+    }
   }
+  r.reason = reason;
   const { clicked, delivered } =
     r.arm === "Control" || r.reason
       ? { clicked: false, delivered: false }
@@ -115,6 +136,7 @@ function dispatch(db: Store, j: Job, p: Profile) {
         );
   const offer = !c.experiment || r.arm === "B" ? c.discount : 0;
   simulatePurchase(db, p, r, { delivered, clicked }, key, offer);
+  return false;
 }
 export function processDue(
   db: Store,
@@ -158,10 +180,21 @@ export function processDue(
     try {
       const p = people.get(j.customer);
       if (!p) throw Error("Customer unavailable");
-      if (j.workflow) stepJourney(db, j, p);
-      else dispatch(db, j, p);
-      j.completed = db.now;
-      j.status = "Done";
+      if (j.workflow) {
+        stepJourney(db, j, p);
+        j.completed = db.now;
+        j.status = "Done";
+      } else {
+        const deferred = dispatch(db, j, p);
+        if (deferred) {
+          j.status = "Pending";
+          j.claim = undefined;
+          j.attempts = Math.max(0, j.attempts - 1);
+        } else {
+          j.completed = db.now;
+          j.status = "Done";
+        }
+      }
     } catch (e) {
       j.error = e instanceof Error ? e.message : "Job failed";
       j.status = j.attempts >= maxAttempts ? "Failed" : "Pending";

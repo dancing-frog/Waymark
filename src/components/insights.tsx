@@ -161,7 +161,15 @@ export function Insights() {
         </p>
         <Table
           items={healthRows}
+          rowKey={(row) => row.customer.id}
           search={(row) => row.customer.name + " " + row.status}
+          sortBy={{
+            Customer: (row) => row.customer.name,
+            Status: (row) => row.status,
+            "7 days": (row) => row.customer.week,
+            "30 days": (row) => row.customer.month,
+            Engaged: (row) => row.customer.interaction?.at ?? null,
+          }}
           columns={{
             Customer: (row) => (
               <Link

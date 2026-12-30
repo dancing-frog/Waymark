@@ -1,15 +1,15 @@
 import { describe, it, expect } from "vitest";
 import { seed } from "../src/lib/seed";
 import { profiles, preference } from "../src/lib/customers";
-import { matches, exclusion, quiet, audience } from "../src/lib/segments";
+import { matches, exclusion, quiet, audience, deleteSegment, saveSegment } from "../src/lib/segments";
 import { type Rule, day, hour, uid, draft, net, money } from "../src/lib/model";
 import { assign, launch, processDue, transition } from "../src/lib/execution";
-import { experiment, ratio, wilson } from "../src/lib/experiments";
+import { experiment, planPower, ratio, srmCheck, wilson } from "../src/lib/experiments";
 import { attribute, report } from "../src/lib/analytics";
 import { membership, permitted } from "../src/lib/permissions";
 import { propose } from "../src/lib/copilot";
-import { render, validBody } from "../src/lib/templates";
-import { check, enroll, saveJourney } from "../src/lib/journeys";
+import { render, validBody, deleteDraft, deleteTemplate, saveDraft } from "../src/lib/templates";
+import { check, enroll, saveJourney, deleteJourney } from "../src/lib/journeys";
 import { health } from "../src/lib/insights";
 const db = seed(),
   people = profiles(db),
@@ -514,5 +514,186 @@ describe("phase 1 fixes and boundary cases", () => {
     expect(
       health(db, { ...p, week: 0, month: 0, events: [], sent: [] })[0],
     ).toBe("Within limits");
+  });
+});
+
+describe("phase 2 product capabilities", () => {
+  it("plans experiment power, arm counts, MDE, and split warnings", () => {
+    const balanced = planPower(2000, 10, 45, 3);
+    expect(balanced.validSplit).toBe(true);
+    expect(balanced.control).toBe(200);
+    expect(balanced.a).toBe(900);
+    expect(balanced.b).toBe(900);
+    expect(balanced.mdeTreatmentVsControl).toBeGreaterThan(0);
+    expect(balanced.mdeAvsB).toBeGreaterThan(0);
+    expect(balanced.warnings).toHaveLength(0);
+
+    const smallControl = planPower(500, 10, 45, 3);
+    expect(smallControl.warnings.some((w) => w.includes("Control arm"))).toBe(
+      true,
+    );
+
+    const invalid = planPower(500, 60, 45, 3);
+    expect(invalid.validSplit).toBe(false);
+    expect(invalid.mdeTreatmentVsControl).toBeNull();
+  });
+
+  it("detects Sample Ratio Mismatch and computes A vs. B and Welch RPC intervals", () => {
+    const ok = srmCheck([100, 450, 450], [10, 45, 45]);
+    expect(ok?.mismatch).toBe(false);
+    expect(ok?.pValue).toBeCloseTo(1, 5);
+
+    const skewed = srmCheck([20, 490, 490], [10, 45, 45]);
+    expect(skewed?.mismatch).toBe(true);
+    expect(skewed!.pValue).toBeLessThan(0.01);
+    expect(srmCheck([2, 5, 5], [10, 45, 45])).toBeNull();
+
+    const state = structuredClone(db);
+    const c = { ...state.campaigns[1], start: state.now, aiCost: 0 };
+    state.recipients = [
+      ...Array.from({ length: 10 }, (_, i) => ({
+        ...state.recipients[0],
+        id: uid(),
+        campaign: c.id,
+        customer: `c-${i}`,
+        arm: "Control" as const,
+        cost: 0,
+        at: state.now,
+      })),
+      ...Array.from({ length: 20 }, (_, i) => ({
+        ...state.recipients[0],
+        id: uid(),
+        campaign: c.id,
+        customer: `a-${i}`,
+        arm: "A" as const,
+        cost: 50,
+        at: state.now,
+      })),
+      ...Array.from({ length: 20 }, (_, i) => ({
+        ...state.recipients[0],
+        id: uid(),
+        campaign: c.id,
+        customer: `b-${i}`,
+        arm: "B" as const,
+        cost: 50,
+        at: state.now,
+      })),
+    ];
+    state.orders = [
+      {
+        ...state.orders[0],
+        id: uid(),
+        at: state.now,
+        customer: "b-0",
+        cancelled: false,
+        gross: 10000,
+        discount: 0,
+        refund: 0,
+      },
+      {
+        ...state.orders[0],
+        id: uid(),
+        at: state.now,
+        customer: "b-1",
+        cancelled: false,
+        gross: 12000,
+        discount: 0,
+        refund: 0,
+      },
+    ];
+    const result = experiment(state, c);
+    expect(result.ab).not.toBeNull();
+    expect(result.ab!.lift).toBeCloseTo(0.1, 5);
+    expect(result.ab!.rpcDelta).toBeCloseTo(1100, 5);
+    expect(result.ab!.rpcLower).not.toBeNull();
+    expect(result.ab!.rpcUpper).not.toBeNull();
+    expect(result.arms[2].rpcCi).not.toBeNull();
+  });
+
+  it("defers quiet-hour campaign jobs until wake time when deferQuiet is enabled", () => {
+    const state = structuredClone(db);
+    state.settings.deferQuiet = true;
+    // Schedule at 22:00 Asia/Kolkata (16:30 UTC), which is inside quiet hours (21:00–09:00 IST).
+    const quietStart = Date.UTC(2026, 6, 1, 16, 30);
+    const quietDraft = {
+      ...d,
+      id: uid(),
+      experiment: false,
+      start: quietStart,
+      quiet: 21,
+      wake: 9,
+      rule: { field: "Location" as const, op: "Equals" as const, value: p.city },
+    };
+    // Schedule while db.now is during daytime, then advance to quietStart.
+    launch(state, { ...quietDraft, start: state.now + hour });
+    const job = state.jobs.find((j) => j.campaign === quietDraft.id)!;
+    state.jobs = [job];
+    job.due = quietStart;
+    state.campaigns.find((c) => c.id === quietDraft.id)!.start = quietStart;
+    state.recipients.find(
+      (r) => r.campaign === quietDraft.id && r.customer === job.customer,
+    )!.at = quietStart;
+    state.now = quietStart;
+    processDue(state, 1);
+    expect(job.status).toBe("Pending");
+    expect(job.due).toBeGreaterThan(quietStart);
+    expect(job.attempts).toBe(0);
+
+    state.now = job.due;
+    processDue(state, 1);
+    expect(job.status).toBe("Done");
+    expect(
+      state.events.some(
+        (e) =>
+          e.campaign === quietDraft.id &&
+          e.customer === job.customer &&
+          e.kind === "Sent",
+      ),
+    ).toBe(true);
+  });
+
+  it("updates and deduplicates customer tags via preference()", () => {
+    const state = structuredClone(db);
+    preference(state, {
+      id: p.id,
+      tags: ["VIP", "Back-in-stock", "VIP"],
+    });
+    expect(state.customers.find((c) => c.id === p.id)?.tags).toEqual([
+      "VIP",
+      "Back-in-stock",
+    ]);
+  });
+
+  it("enforces safe deletion rules for segments, templates, drafts, and workflows", () => {
+    const state = structuredClone(db);
+    const segId = uid();
+    saveSegment(state, {
+      id: segId,
+      name: "Temp segment",
+      rule: { field: "Total orders", op: "Greater than", value: "0" },
+    });
+    const draftId = uid();
+    saveDraft(state, {
+      ...d,
+      id: draftId,
+      name: "Temp draft",
+      segment: segId,
+    });
+    expect(() => deleteSegment(state, segId)).toThrow("referenced");
+    deleteDraft(state, draftId);
+    expect(state.campaigns.some((c) => c.id === draftId)).toBe(false);
+    deleteSegment(state, segId);
+    expect(state.segments.some((s) => s.id === segId)).toBe(false);
+
+    const templateId = state.templates[0].id;
+    deleteTemplate(state, templateId);
+    expect(state.templates.some((t) => t.id === templateId)).toBe(false);
+
+    const flow = state.workflows[0];
+    flow.active = true;
+    expect(() => deleteJourney(state, flow.id)).toThrow("Deactivate");
+    flow.active = false;
+    deleteJourney(state, flow.id);
+    expect(state.workflows.some((w) => w.id === flow.id)).toBe(false);
   });
 });

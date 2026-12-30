@@ -18,7 +18,7 @@ import { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { usePathname } from "next/navigation";
 import { ZodError } from "zod";
 import { permitted } from "@/lib/permissions";
-import { local, persist } from "@/lib/storage";
+import { local, persist, parseSnapshot } from "@/lib/storage";
 import { apply } from "@/lib/actions";
 import { profiles } from "@/lib/customers";
 import { type Store, money, date } from "@/lib/model";
@@ -174,8 +174,11 @@ function LoadedWorkspace({
           const next =
             type === "reset"
               ? { ...(await import("@/lib/seed")).seed(seed), settings }
-              : structuredClone(db);
-          if (type !== "reset") apply(next, type, input);
+              : type === "importSnapshot"
+                ? parseSnapshot(input)
+                : structuredClone(db);
+          if (type !== "reset" && type !== "importSnapshot")
+            apply(next, type, input);
           next.revision = db.revision + 1;
           await persist(next);
           update(next);

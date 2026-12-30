@@ -35,6 +35,7 @@ test("create a segment and simulate a controlled campaign, opt out and verify ex
   await click("Next");
   await click("Next");
   await click("Run simulation");
+  await click("Confirm & run");
   await expect(
     page.getByRole("heading", { name: "Basket nudge" }),
   ).toBeVisible();
@@ -67,6 +68,7 @@ test("copilot proposals and visual journeys", async ({ page }) => {
   await page.getByText("Open canvas").first().click();
   await expect(page.locator(".react-flow__node").first()).toBeVisible();
   await page.getByText("Validate & activate").click();
+  await page.getByRole("button", { name: "Confirm & activate" }).click();
   await expect(
     page.getByLabel("Enroll customer").locator("option").nth(1),
   ).toBeAttached();
@@ -89,8 +91,8 @@ test("mobile navigation and isolated reset", async ({ page }) => {
   await page.getByLabel("Workspace name").fill("Temporary store");
   await page.getByText("Save settings").click();
   await expect(page.getByText("Settings saved")).toBeVisible();
-  page.on("dialog", (d) => d.accept());
   await page.getByText("Reset demo workspace").click();
+  await page.getByRole("button", { name: "Confirm reset" }).click();
   await expect(
     page.getByRole("heading", { name: "Overview", exact: true }),
   ).toBeVisible();
@@ -112,14 +114,23 @@ test("save a draft, schedule it, pause and cancel before dispatch", async ({
   await page.getByLabel("Schedule simulation").fill("2026-07-01T14:00");
   await button("Next").click();
   await button("Approve and schedule").click();
+  await button("Confirm & schedule").click();
   await expect(
     page.getByRole("heading", { name: "Scheduled", exact: true }),
   ).toBeVisible();
   await button("Pause").click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Pause", exact: true })
+    .click();
   await expect(button("Resume")).toBeVisible();
   await button("Advance 24h").click();
   await expect(page.getByText(/Virtual time · 01 Jul/)).toBeVisible();
   await button("Cancel").click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Cancel campaign", exact: true })
+    .click();
   await expect(button("Archive")).toBeVisible();
   await page.reload();
   await expect(

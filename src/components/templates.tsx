@@ -18,6 +18,20 @@ import { audience } from "@/lib/segments";
 import { useWorkspace } from "./context";
 import { Panel, Select } from "./ui/common";
 import { Button } from "./ui/button";
+import { ConfirmDialog } from "./ui/dialog";
+
+const SMS_GSM_SEGMENT = 160;
+const SMS_UNICODE_SEGMENT = 70;
+
+function smsSegmentCount(text: string) {
+  const isUnicode = /[^\x20-\x7E\r\n]/.test(text);
+  const limit = isUnicode ? SMS_UNICODE_SEGMENT : SMS_GSM_SEGMENT;
+  return {
+    segments: Math.max(1, Math.ceil(text.length / limit)),
+    limit,
+    isUnicode,
+  };
+}
 
 export function Message({
   body,
@@ -56,15 +70,30 @@ export function Message({
       ? "bg-[#e7f3e4] border border-[#c8dfc2] rounded-xl p-4 max-w-sm"
       : "bg-[#fffdf9] border border-[#e3dbd0] p-4 rounded-xl";
 
+  const smsInfo = channel === "SMS" ? smsSegmentCount(message) : null;
+
   return (
     <div className="stack surface-warm p-4 !gap-3">
       <div className="row between">
         <b className="text-xs uppercase tracking-wider mono text-[#5c534b]">
           {channel} preview · {db.settings.name}
         </b>
-        <span className="badge badge-neutral mono">
-          {message.length} chars
-        </span>
+        <div className="row !gap-1.5">
+          {smsInfo && (
+            <span
+              className={
+                smsInfo.segments > 1
+                  ? "badge badge-ochre mono"
+                  : "badge badge-neutral mono"
+              }
+            >
+              {smsInfo.segments} SMS {smsInfo.segments > 1 ? "segments" : "segment"}
+            </span>
+          )}
+          <span className="badge badge-neutral mono">
+            {message.length} chars
+          </span>
+        </div>
       </div>
       <div className={bubbleClass}>
         {channel === "Email" && (
@@ -82,7 +111,11 @@ export function Message({
         )}
       </div>
       <small className="mono text-[11px]">
-        {message.length} characters · Simulated only
+        {message.length} characters
+        {smsInfo
+          ? ` · ${smsInfo.isUnicode ? "Unicode" : "GSM-7"} (${smsInfo.limit}/seg)`
+          : ""}{" "}
+        · Simulated only
       </small>
     </div>
   );
@@ -150,6 +183,7 @@ export function Body({
 export function Templates() {
   const { db, save } = useWorkspace(),
     [current, setCurrent] = useState<Template>(),
+    [deleteTarget, setDeleteTarget] = useState<Template | null>(null),
     [query, setQuery] = useState("");
 
   return (
@@ -277,10 +311,36 @@ export function Templates() {
                 >
                   Duplicate
                 </button>
+                <button
+                  className="link text-xs !text-[#b42318] ml-auto"
+                  onClick={() => setDeleteTarget(t)}
+                >
+                  Delete
+                </button>
               </div>
             </Panel>
           ))}
       </div>
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+        title="Delete template?"
+        description={
+          deleteTarget
+            ? `Remove "${deleteTarget.name}" from your template library. Existing campaigns keep their own copy.`
+            : ""
+        }
+        confirmLabel="Delete"
+        variant="danger"
+        onConfirm={async () => {
+          if (deleteTarget) {
+            if (current?.id === deleteTarget.id) setCurrent(undefined);
+            await save("deleteTemplate", deleteTarget.id, "Template deleted");
+          }
+        }}
+      />
     </>
   );
 }

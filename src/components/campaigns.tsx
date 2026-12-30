@@ -15,9 +15,12 @@ import {
   day,
 } from "@/lib/model";
 import { suggestions, tones, languages, checkOffer } from "@/lib/templates";
+import { audience } from "@/lib/segments";
+import { pct, planPower } from "@/lib/experiments";
 import { useWorkspace } from "./context";
 import { Panel, Select, Table, Action } from "./ui/common";
 import { Button } from "./ui/button";
+import { ConfirmDialog, PromptDialog } from "./ui/dialog";
 import { Body, Message } from "./templates";
 import { Rules, Preview, grouped } from "./segments";
 import { Create } from "./shell";
@@ -104,7 +107,16 @@ export function Campaigns({ id }: { id?: string }) {
       <Panel>
         <Table
           items={db.campaigns}
+          rowKey={(x) => x.id}
           search={(x) => x.name + x.channel + x.objective + x.status}
+          sortBy={{
+            Campaign: (x) => x.name,
+            Status: (x) => x.status,
+            Channel: (x) => x.channel,
+            Objective: (x) => x.objective,
+            Schedule: (x) => x.start,
+            Recipients: (x) => recipientCounts.get(x.id) ?? 0,
+          }}
           columns={{
             Campaign: (x) => (
               <Link className="link" href={"/dashboard/campaigns/" + x.id}>
@@ -140,7 +152,7 @@ const STEPS = [
 ];
 
 export function Builder({ initial }: { initial?: Draft }) {
-  const { db, save, when, groq, api, notify } = useWorkspace(),
+  const { db, people, cash, save, when, groq, api, notify } = useWorkspace(),
     router = useRouter(),
     params = useSearchParams(),
     s = db.settings;
@@ -175,7 +187,31 @@ export function Builder({ initial }: { initial?: Draft }) {
     }),
     [step, setStep] = useState(0),
     [tone, setTone] = useState(s.tone),
-    [lang, setLang] = useState(s.language);
+    [lang, setLang] = useState(s.language),
+    [showSegmentPrompt, setShowSegmentPrompt] = useState(false),
+    [showCancelDialog, setShowCancelDialog] = useState(false),
+    [showDeleteDialog, setShowDeleteDialog] = useState(false),
+    [showLaunchDialog, setShowLaunchDialog] = useState(false);
+
+  const audiencePreview = useMemo(
+    () => audience(db, people, d.rule, d.channel, d),
+    [db, people, d],
+  );
+  const power = useMemo(
+    () =>
+      planPower(
+        audiencePreview.eligible.length,
+        d.control,
+        d.split,
+        s.baseline,
+      ),
+    [audiencePreview.eligible.length, d.control, d.split, s.baseline],
+  );
+  const channelTemplates = useMemo(
+    () => db.templates.filter((x) => x.channel === d.channel),
+    [db.templates, d.channel],
+  );
+  const isExistingDraft = db.campaigns.some((c) => c.id === d.id);
 
   const patch = (v: Partial<Draft>) => {
     if (
@@ -227,8 +263,6 @@ export function Builder({ initial }: { initial?: Draft }) {
   };
 
   async function saveDraftAndExit() {
-    if (!confirm("Save this campaign as a draft? No messages will be sent."))
-      return;
     if (await save("draft", d, "Draft saved"))
       router.push("/dashboard/campaigns");
   }
@@ -237,32 +271,27 @@ export function Builder({ initial }: { initial?: Draft }) {
     <>
       <div className="row between">
         <div>
-          <h1>
-            {db.campaigns.some((c) => c.id === d.id)
-              ? "Edit draft"
-              : "Create campaign"}
-          </h1>
+          <h1>{isExistingDraft ? "Edit draft" : "Create campaign"}</h1>
           <p className="text-xs mt-1">
             Step {step + 1} of {STEPS.length} · {STEPS[step]}
           </p>
         </div>
         <div className="row">
-          {initial && db.campaigns.some((c) => c.id === d.id) && (
-            <Button
-              variant="danger"
-              onClick={async () => {
-                if (
-                  confirm("Cancel this draft?") &&
-                  (await save("transition", {
-                    campaign: d.id,
-                    status: "Cancelled",
-                  }))
-                )
-                  router.push("/dashboard/campaigns");
-              }}
-            >
-              Cancel draft
-            </Button>
+          {initial && isExistingDraft && (
+            <>
+              <Button
+                variant="outline"
+                onClick={() => setShowCancelDialog(true)}
+              >
+                Cancel draft
+              </Button>
+              <Button
+                variant="danger"
+                onClick={() => setShowDeleteDialog(true)}
+              >
+                Delete draft
+              </Button>
+            </>
           )}
           <Button variant="outline" onClick={saveDraftAndExit}>
             Save draft
@@ -329,15 +358,7 @@ export function Builder({ initial }: { initial?: Draft }) {
               <div className="row">
                 <Button
                   variant="outline"
-                  onClick={async () => {
-                    const name = prompt("New segment name"),
-                      segId = uid();
-                    if (
-                      name &&
-                      (await save("segment", { name, id: segId, rule: d.rule }))
-                    )
-                      patch({ segment: segId });
-                  }}
+                  onClick={() => setShowSegmentPrompt(true)}
                 >
                   Save as new segment
                 </Button>
@@ -380,13 +401,11 @@ export function Builder({ initial }: { initial?: Draft }) {
                   }
                 >
                   <option value="">Custom message</option>
-                  {db.templates
-                    .filter((x) => x.channel === d.channel)
-                    .map((x) => (
-                      <option key={x.id} value={x.id}>
-                        {x.name}
-                      </option>
-                    ))}
+                  {channelTemplates.map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name}
+                    </option>
+                  ))}
                 </select>
               </label>
               <div className="row items-end surface-warm p-4">
@@ -451,6 +470,27 @@ export function Builder({ initial }: { initial?: Draft }) {
               {d.experiment && (
                 <>
                   {field("hypothesis", "Hypothesis")}
+                  <label>
+                    Apply template to Variant B
+                    <select
+                      value=""
+                      onChange={(e) =>
+                        patch({
+                          b:
+                            channelTemplates.find(
+                              (x) => x.id === e.target.value,
+                            )?.body ?? d.b,
+                        })
+                      }
+                    >
+                      <option value="">Keep current Variant B</option>
+                      {channelTemplates.map((x) => (
+                        <option key={x.id} value={x.id}>
+                          {x.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                   <Body
                     title="Variant B"
                     value={d.b}
@@ -459,9 +499,53 @@ export function Builder({ initial }: { initial?: Draft }) {
                   <div className="row items-end surface-warm p-4">
                     {field("control", "Control %")}
                     {field("split", "Variant A %")}
-                    <span className="badge mono mb-2">
-                      Variant B: {100 - d.control - d.split}%
+                    <span
+                      className={
+                        power.validSplit
+                          ? "badge mono mb-2"
+                          : "badge badge-danger mono mb-2"
+                      }
+                    >
+                      Variant B: {power.bPct}%
                     </span>
+                  </div>
+                  <div className="surface-warm p-4 stack !gap-3">
+                    <div className="row between">
+                      <b className="text-xs uppercase tracking-wider mono text-[#5c534b]">
+                        Pre-launch power & sample size planner
+                      </b>
+                      <span className="badge badge-neutral mono">
+                        Baseline {s.baseline}% · 80% power · 95% CI
+                      </span>
+                    </div>
+                    <div className="metric-grid">
+                      <div className="metric-cell">
+                        <span>Expected Control</span>
+                        <b>{power.control}</b>
+                      </div>
+                      <div className="metric-cell">
+                        <span>Expected Variant A / B</span>
+                        <b>
+                          {power.a} / {power.b}
+                        </b>
+                      </div>
+                      <div className="metric-cell">
+                        <span>MDE (Treatment vs. Control)</span>
+                        <b>{pct(power.mdeTreatmentVsControl)}</b>
+                      </div>
+                      <div className="metric-cell">
+                        <span>MDE (Variant A vs. B)</span>
+                        <b>{pct(power.mdeAvsB)}</b>
+                      </div>
+                    </div>
+                    {power.warnings.map((warning) => (
+                      <p
+                        key={warning}
+                        className="text-xs text-[#8f5807] font-medium"
+                      >
+                        {warning}
+                      </p>
+                    ))}
                   </div>
                   <div className="cols">
                     {field("metric", "Primary metric", [
@@ -586,20 +670,14 @@ export function Builder({ initial }: { initial?: Draft }) {
               Confirm draft
             </Button>
             <Button
-              onClick={async () => {
+              onClick={() => {
                 try {
                   checkOffer(d);
                 } catch (e) {
                   notify((e as Error).message);
                   return;
                 }
-                if (
-                  confirm(
-                    "Approve and run this simulated campaign? No real messages will be sent.",
-                  ) &&
-                  (await save("launch", d, "Simulation approved"))
-                )
-                  router.push("/dashboard/campaigns/" + d.id);
+                setShowLaunchDialog(true);
               }}
             >
               {d.start > db.now ? "Approve and schedule" : "Run simulation"}
@@ -607,6 +685,92 @@ export function Builder({ initial }: { initial?: Draft }) {
           </div>
         )}
       </div>
+
+      <PromptDialog
+        open={showSegmentPrompt}
+        onOpenChange={setShowSegmentPrompt}
+        title="Save audience as segment"
+        description="Store these targeting rules as a reusable dynamic segment."
+        label="Segment name"
+        placeholder="e.g. High-value open carts"
+        confirmLabel="Save segment"
+        onSubmit={async (segName) => {
+          const segId = uid();
+          if (await save("segment", { name: segName, id: segId, rule: d.rule }))
+            patch({ segment: segId });
+        }}
+      />
+      <ConfirmDialog
+        open={showCancelDialog}
+        onOpenChange={setShowCancelDialog}
+        title="Cancel this draft?"
+        description="Cancelled campaigns remain visible in history and cannot be launched."
+        confirmLabel="Cancel draft"
+        variant="danger"
+        onConfirm={async () => {
+          if (
+            await save("transition", {
+              campaign: d.id,
+              status: "Cancelled",
+            })
+          )
+            router.push("/dashboard/campaigns");
+        }}
+      />
+      <ConfirmDialog
+        open={showDeleteDialog}
+        onOpenChange={setShowDeleteDialog}
+        title="Delete draft?"
+        description={`Permanently remove draft "${d.name || "Untitled"}" from this workspace.`}
+        confirmLabel="Delete draft"
+        variant="danger"
+        onConfirm={async () => {
+          if (await save("deleteDraft", d.id, "Draft deleted"))
+            router.push("/dashboard/campaigns");
+        }}
+      />
+      <ConfirmDialog
+        open={showLaunchDialog}
+        onOpenChange={setShowLaunchDialog}
+        title={
+          d.start > db.now
+            ? "Approve and schedule simulation?"
+            : "Approve and run simulation?"
+        }
+        description="All deliveries and purchases are simulated locally or in your test database. No real customer messages will be sent."
+        confirmLabel={
+          d.start > db.now ? "Confirm & schedule" : "Confirm & run"
+        }
+        onConfirm={async () => {
+          if (await save("launch", d, "Simulation approved"))
+            router.push("/dashboard/campaigns/" + d.id);
+        }}
+      >
+        <div className="metric-grid">
+          <div className="metric-cell">
+            <span>Eligible audience</span>
+            <b>{audiencePreview.eligible.length}</b>
+          </div>
+          <div className="metric-cell">
+            <span>Estimated spend</span>
+            <b>{cash(audiencePreview.cost)}</b>
+          </div>
+          <div className="metric-cell">
+            <span>Channel / Offer</span>
+            <b>
+              {d.channel} · {d.discount}%
+            </b>
+          </div>
+          <div className="metric-cell">
+            <span>Experiment split</span>
+            <b>
+              {d.experiment
+                ? `${d.control}/${d.split}/${power.bPct}`
+                : "Single arm"}
+            </b>
+          </div>
+        </div>
+      </ConfirmDialog>
     </>
   );
 }

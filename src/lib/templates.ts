@@ -1,6 +1,7 @@
 import {
   date,
   money,
+  id,
   type Store,
   type Draft,
   type Campaign,
@@ -88,6 +89,23 @@ export function saveTemplate(db: Store, input: unknown) {
   const t = template.parse(input);
   if (!validBody(t.body)) throw Error("Unknown variable or invalid syntax");
   db.templates = [t, ...db.templates.filter((x) => x.id !== t.id)];
+}
+export function deleteTemplate(db: Store, input: unknown) {
+  const templateId = id.parse(input);
+  find(db.templates, templateId);
+  db.templates = db.templates.filter((x) => x.id !== templateId);
+}
+export function deleteDraft(db: Store, input: unknown) {
+  const campaignId = id.parse(input);
+  const existing = find(db.campaigns, campaignId);
+  if (existing.status !== "Draft")
+    throw Error("Only draft campaigns can be deleted");
+  if (
+    db.recipients.some((r) => r.campaign === campaignId) ||
+    db.jobs.some((j) => j.campaign === campaignId)
+  )
+    throw Error("Draft already has scheduled execution records");
+  db.campaigns = db.campaigns.filter((x) => x.id !== campaignId);
 }
 export function saveDraft(db: Store, input: unknown): Campaign {
   const d = campaign.parse(input),

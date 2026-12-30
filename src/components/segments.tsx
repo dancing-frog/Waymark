@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Plus, Trash2 } from "lucide-react";
@@ -7,18 +7,74 @@ import {
   type Rule,
   type Draft,
   type Channel,
+  type Segment,
   emptyRule,
   uid,
   channels,
   fields,
 } from "@/lib/model";
 import { allowed, audience, matches } from "@/lib/segments";
+import { categories } from "@/lib/customers";
+import { languages } from "@/lib/templates";
 import { useWorkspace } from "./context";
 import { Panel, Action, Table } from "./ui/common";
 import { Button } from "./ui/button";
+import { ConfirmDialog } from "./ui/dialog";
+
+const DATE_FIELDS = new Set([
+  "Abandoned cart date",
+  "Last purchase date",
+  "Last campaign interaction",
+]);
+const NUMERIC_FIELDS = new Set([
+  "Total orders",
+  "Lifetime spending",
+  "Average order value",
+  "Days since last purchase",
+  "Cart value",
+  "Purchase frequency",
+]);
+const ENGAGEMENT_OPTIONS = ["Read", "Clicked", "Converted"] as const;
 
 export function Rules({ rule, set }: { rule: Rule; set: (r: Rule) => void }) {
-  if ("field" in rule)
+  const { db } = useWorkspace();
+  const tagListId = useId();
+  const dynamicOptions = useMemo(() => {
+    const productCategories = [
+      ...new Set(db.products.map((p) => p.category).filter(Boolean)),
+    ].sort();
+    const cities = [
+      ...new Set(db.customers.map((c) => c.city).filter(Boolean)),
+    ].sort();
+    const tags = [
+      ...new Set(db.customers.flatMap((c) => c.tags).filter(Boolean)),
+    ].sort();
+    return { productCategories, cities, tags };
+  }, [db.products, db.customers]);
+
+  if ("field" in rule) {
+    const isListOp = rule.op === "In" || rule.op === "Not in";
+    const selectOptions: readonly string[] | null = isListOp
+      ? null
+      : rule.field === "Customer lifetime stage"
+        ? categories
+        : rule.field === "Marketing consent"
+          ? channels
+          : rule.field === "Preferred language"
+            ? languages
+            : rule.field === "Product category"
+              ? dynamicOptions.productCategories
+              : rule.field === "Location"
+                ? dynamicOptions.cities
+                : rule.field === "Campaign engagement"
+                  ? ENGAGEMENT_OPTIONS
+                  : null;
+    const isDateInput =
+      DATE_FIELDS.has(rule.field) && rule.op !== "Within last N days";
+    const isNumberInput =
+      rule.op === "Within last N days" ||
+      (NUMERIC_FIELDS.has(rule.field) && !isListOp);
+
     return (
       <div className="row flex-1">
         <select
@@ -48,17 +104,55 @@ export function Rules({ rule, set }: { rule: Rule; set: (r: Rule) => void }) {
             <option key={x}>{x}</option>
           ))}
         </select>
-        {!rule.op.includes("empty") && (
-          <input
-            className="flex-1 w-28"
-            aria-label="Value"
-            placeholder="Value"
-            value={rule.value}
-            onChange={(e) => set({ ...rule, value: e.target.value })}
-          />
-        )}
+        {!rule.op.includes("empty") &&
+          (selectOptions ? (
+            <select
+              className="flex-1 min-w-36"
+              aria-label="Value"
+              value={rule.value}
+              onChange={(e) => set({ ...rule, value: e.target.value })}
+            >
+              <option value="">Select value…</option>
+              {rule.value && !selectOptions.includes(rule.value) && (
+                <option value={rule.value}>{rule.value}</option>
+              )}
+              {selectOptions.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <>
+              <input
+                className="flex-1 w-28"
+                type={isDateInput ? "date" : isNumberInput ? "number" : "text"}
+                min={rule.op === "Within last N days" ? 1 : undefined}
+                step={isNumberInput && rule.op !== "Within last N days" ? "any" : undefined}
+                list={rule.field === "Customer tags" ? tagListId : undefined}
+                aria-label="Value"
+                placeholder={
+                  isListOp
+                    ? "Comma-separated values"
+                    : rule.op === "Within last N days"
+                      ? "Days (e.g. 7)"
+                      : "Value"
+                }
+                value={rule.value}
+                onChange={(e) => set({ ...rule, value: e.target.value })}
+              />
+              {rule.field === "Customer tags" && (
+                <datalist id={tagListId}>
+                  {dynamicOptions.tags.map((tag) => (
+                    <option key={tag} value={tag} />
+                  ))}
+                </datalist>
+              )}
+            </>
+          ))}
       </div>
     );
+  }
 
   return (
     <div className="stack flex-1 border-l-2 border-[#d99a89] bg-[#faf6f0] rounded-r-xl p-3.5">
@@ -187,7 +281,8 @@ export function Segments({ id }: { id?: string }) {
     s = db.segments.find((x) => x.id === id),
     [name, setName] = useState(s?.name ?? ""),
     [rule, setRule] = useState(grouped(s?.rule ?? emptyRule())),
-    [channel, setChannel] = useState<Channel>("WhatsApp");
+    [channel, setChannel] = useState<Channel>("WhatsApp"),
+    [deleteTarget, setDeleteTarget] = useState<Segment | null>(null);
 
   const matchCounts = useMemo(() => {
     if (id) return new Map<string, number>();
@@ -217,7 +312,12 @@ export function Segments({ id }: { id?: string }) {
         <Panel>
           <Table
             items={db.segments}
+            rowKey={(seg) => seg.id}
             search={(seg) => seg.name}
+            sortBy={{
+              Name: (seg) => seg.name,
+              Matching: (seg) => matchCounts.get(seg.id) ?? 0,
+            }}
             columns={{
               Name: (seg) => (
                 <Link className="link" href={"/dashboard/segments/" + seg.id}>
@@ -233,23 +333,49 @@ export function Segments({ id }: { id?: string }) {
                   Create campaign
                 </Action>
               ),
-              Copy: (seg) => (
-                <button
-                  className="link text-xs"
-                  onClick={() =>
-                    save("segment", {
-                      ...seg,
-                      id: uid(),
-                      name: seg.name + " copy",
-                    })
-                  }
-                >
-                  Duplicate
-                </button>
+              Actions: (seg) => (
+                <div className="row !gap-3">
+                  <button
+                    className="link text-xs"
+                    onClick={() =>
+                      save("segment", {
+                        ...seg,
+                        id: uid(),
+                        name: seg.name + " copy",
+                      })
+                    }
+                  >
+                    Duplicate
+                  </button>
+                  <button
+                    className="link text-xs !text-[#b42318]"
+                    onClick={() => setDeleteTarget(seg)}
+                  >
+                    Delete
+                  </button>
+                </div>
               ),
             }}
           />
         </Panel>
+        <ConfirmDialog
+          open={deleteTarget !== null}
+          onOpenChange={(open) => {
+            if (!open) setDeleteTarget(null);
+          }}
+          title="Delete segment?"
+          description={
+            deleteTarget
+              ? `Delete "${deleteTarget.name}". Segments referenced by active campaigns or journeys cannot be removed.`
+              : ""
+          }
+          confirmLabel="Delete"
+          variant="danger"
+          onConfirm={async () => {
+            if (deleteTarget)
+              await save("deleteSegment", deleteTarget.id, "Segment deleted");
+          }}
+        />
       </>
     );
 
