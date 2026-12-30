@@ -26,6 +26,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Logo, Action } from "./ui/common";
+import { ThemeToggle } from "./theme";
 
 export const nav = [
   ["Command", "Overview", "", LayoutDashboard],
@@ -187,6 +188,12 @@ export function Shell({
 
   return (
     <div className={"shell " + (sidebarToggled ? "collapsed" : "")}>
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-[var(--color-primary)] focus:px-3.5 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-lg"
+      >
+        Skip to content
+      </a>
       <Sidebar
         name={name}
         profile={profile}
@@ -204,9 +211,9 @@ export function Shell({
             <PanelLeft className="desktop" />
           </button>
           <div className="desktop row gap-2 text-xs">
-            <span className="font-semibold text-[#1c1917]">{name}</span>
-            <span className="text-[#b5aba0]">/</span>
-            <span className="font-medium text-[#665e55]">{activeSection}</span>
+            <span className="font-semibold text-[var(--color-ink)]">{name}</span>
+            <span className="text-[var(--color-muted)] opacity-60">/</span>
+            <span className="font-medium text-[var(--color-muted)]">{activeSection}</span>
           </div>
           <div className="flex-1" />
           <button
@@ -222,6 +229,7 @@ export function Shell({
             <span className="desktop">Search</span>
             <span className="desktop kbd-hint">⌘K</span>
           </button>
+          <ThemeToggle />
           <button
             aria-label="Notifications"
             className="header-icon-btn"
@@ -229,11 +237,11 @@ export function Shell({
           >
             <Bell />
             {hasAlert && (
-              <i className="absolute right-1.5 top-1.5 rounded-full size-2 bg-[#c2412d]" />
+              <i className="absolute right-1.5 top-1.5 rounded-full size-2 bg-[var(--color-primary)]" />
             )}
           </button>
           <span className="badge">
-            <i className="size-1.5 rounded-full bg-[#c2412d]" />
+            <i className="size-1.5 rounded-full bg-[var(--color-primary)]" />
             {profile === "Demo user" ? "Demo · " : ""}Simulated
           </span>
           <Link href="/dashboard/settings" className="avatar">
@@ -296,8 +304,8 @@ export function Shell({
                     {filteredLinks.map(([label, href], i) => (
                       <Link
                         className={
-                          "link rounded-lg px-3 py-2 hover:bg-[#f5efe6] hover:no-underline" +
-                          (i === selectedIndex ? " bg-[#f5efe6]" : "")
+                          "link rounded-lg px-3 py-2 hover:bg-[var(--ghost-hover)] hover:no-underline" +
+                          (i === selectedIndex ? " bg-[var(--ghost-hover)]" : "")
                         }
                         key={href}
                         href={href}
@@ -320,7 +328,9 @@ export function Shell({
             </div>
           </div>
         )}
-        <main className="workspace stack w-full">{children}</main>
+        <main id="main-content" className="workspace stack w-full">
+          {children}
+        </main>
       </div>
     </div>
   );

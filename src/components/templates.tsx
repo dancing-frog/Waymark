@@ -19,6 +19,7 @@ import { useWorkspace } from "./context";
 import { Panel, Select } from "./ui/common";
 import { Button } from "./ui/button";
 import { ConfirmDialog } from "./ui/dialog";
+import { useUnsavedGuard } from "./ui/use-unsaved-guard";
 
 const SMS_GSM_SEGMENT = 160;
 const SMS_UNICODE_SEGMENT = 70;
@@ -67,15 +68,15 @@ export function Message({
 
   const bubbleClass =
     channel === "WhatsApp"
-      ? "bg-[#e7f3e4] border border-[#c8dfc2] rounded-xl p-4 max-w-sm"
-      : "bg-[#fffdf9] border border-[#e3dbd0] p-4 rounded-xl";
+      ? "bg-[var(--badge-olive-bg)] border border-[var(--badge-olive-border)] rounded-xl p-4 max-w-sm"
+      : "bg-[var(--color-surface)] border border-[var(--color-border)] p-4 rounded-xl";
 
   const smsInfo = channel === "SMS" ? smsSegmentCount(message) : null;
 
   return (
     <div className="stack surface-warm p-4 !gap-3">
       <div className="row between">
-        <b className="text-xs uppercase tracking-wider mono text-[#5c534b]">
+        <b className="text-xs uppercase tracking-wider mono text-[var(--color-muted)]">
           {channel} preview · {db.settings.name}
         </b>
         <div className="row !gap-1.5">
@@ -97,15 +98,15 @@ export function Message({
       </div>
       <div className={bubbleClass}>
         {channel === "Email" && (
-          <h3 className="border-b border-[#ece5db] pb-2.5 mb-3 text-sm">
+          <h3 className="border-b border-[var(--border-subtle)] pb-2.5 mb-3 text-sm">
             Subject: {d?.name ?? db.settings.name}
           </h3>
         )}
-        <div className="whitespace-pre-line break-words text-sm text-[#1c1917]">
+        <div className="whitespace-pre-line break-words text-sm text-[var(--color-ink)]">
           {message}
         </div>
         {d?.cta && (
-          <div className="border-t border-[#e5ded4] mt-3 pt-2.5 text-center font-semibold text-[#c2412d]">
+          <div className="border-t border-[var(--border-subtle)] mt-3 pt-2.5 text-center font-semibold text-[var(--color-primary)]">
             {render(d.cta, sampleCustomer, db, d)}
           </div>
         )}
@@ -162,7 +163,7 @@ export function Body({
         />
       </label>
       {!validBody(value) && (
-        <p className="text-[#b42318] text-xs font-semibold mt-1">
+        <p className="text-[var(--color-danger)] text-xs font-semibold mt-1">
           Invalid variable
         </p>
       )}
@@ -170,7 +171,7 @@ export function Body({
         {variables.map((v) => (
           <button
             type="button"
-            className="mono text-[11px] px-2 py-1 rounded-md bg-[#f5efe6] border border-[#e3dbd0] text-[#9e2f1e] hover:bg-[#fdeee9] hover:border-[#e6bfb2]"
+            className="mono text-[11px] px-2 py-1 rounded-md bg-[var(--table-head-bg)] border border-[var(--color-border)] text-[var(--badge-ink)] hover:bg-[var(--color-primary-soft)] hover:border-[var(--badge-border)]"
             key={v}
             onClick={() => insertVariable(v)}
           >{`{{${v}}}`}</button>
@@ -185,6 +186,8 @@ export function Templates() {
     [current, setCurrent] = useState<Template>(),
     [deleteTarget, setDeleteTarget] = useState<Template | null>(null),
     [query, setQuery] = useState("");
+
+  useUnsavedGuard(Boolean(current));
 
   return (
     <>
@@ -289,7 +292,7 @@ export function Templates() {
               extra={<span className="badge badge-neutral">{t.channel}</span>}
             >
               <p className="text-sm">{t.body}</p>
-              <div className="row mt-4 pt-3 border-t border-[#efe9df]">
+              <div className="row mt-4 pt-3 border-t border-[var(--border-subtle)]">
                 <Button
                   variant="outline"
                   onClick={() => {
@@ -312,7 +315,7 @@ export function Templates() {
                   Duplicate
                 </button>
                 <button
-                  className="link text-xs !text-[#b42318] ml-auto"
+                  className="link text-xs !text-[var(--color-danger)] ml-auto"
                   onClick={() => setDeleteTarget(t)}
                 >
                   Delete

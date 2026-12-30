@@ -27,13 +27,17 @@ export function Chart({
 }) {
   const grid = (
     <>
-      <CartesianGrid vertical={false} stroke="#e7dfd4" strokeDasharray="4 4" />
+      <CartesianGrid
+        vertical={false}
+        stroke="var(--border-subtle)"
+        strokeDasharray="4 4"
+      />
       <XAxis
         dataKey="name"
         tickLine={false}
         axisLine={false}
         minTickGap={20}
-        tick={{ fill: "#6b6258", fontSize: 11 }}
+        tick={{ fill: "var(--color-muted)", fontSize: 11 }}
       />
       <YAxis
         width={62}
@@ -42,14 +46,15 @@ export function Chart({
         }
         axisLine={false}
         tickLine={false}
-        tick={{ fill: "#6b6258", fontSize: 11 }}
+        tick={{ fill: "var(--color-muted)", fontSize: 11 }}
       />
       <Tooltip
         contentStyle={{
-          backgroundColor: "#fffdf9",
-          borderColor: "#dfd6ca",
+          backgroundColor: "var(--color-surface)",
+          borderColor: "var(--color-border)",
+          color: "var(--color-ink)",
           borderRadius: 10,
-          boxShadow: "0 8px 24px -10px rgba(22, 20, 18, 0.2)",
+          boxShadow: "0 8px 24px -10px rgba(0, 0, 0, 0.28)",
         }}
       />
       <Legend />

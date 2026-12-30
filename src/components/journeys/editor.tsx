@@ -26,6 +26,7 @@ import { useWorkspace } from "../context";
 import { Panel, Select } from "../ui/common";
 import { Button } from "../ui/button";
 import { ConfirmDialog } from "../ui/dialog";
+import { useUnsavedGuard } from "../ui/use-unsaved-guard";
 import { Body, Message } from "../templates";
 import { Clock } from "../clock";
 import { autoLayoutSteps, SEND_STEP_CHANNELS } from "./layout";
@@ -43,6 +44,11 @@ export function JourneyEditor({ workflow: w }: { workflow: Journey }) {
     [flowInstance, setFlowInstance] = useState<ReactFlowInstance | null>(null),
     s = steps.find((x) => x.id === selected);
 
+  const isDirty =
+    name !== w.name ||
+    JSON.stringify(steps) !== JSON.stringify(w.versions.at(-1));
+  useUnsavedGuard(isDirty);
+
   const nodes: Node[] = steps.map((x) => ({
       id: x.id,
       position: { x: x.x, y: x.y },
@@ -51,8 +57,13 @@ export function JourneyEditor({ workflow: w }: { workflow: Journey }) {
         borderRadius: 12,
         padding: "10px 12px",
         border:
-          x.id === selected ? "1.5px solid #c2412d" : "1px solid #d7cdc0",
-        background: x.id === selected ? "#fdeee9" : "#fffdf9",
+          x.id === selected
+            ? "1.5px solid var(--color-primary)"
+            : "1px solid var(--input-border)",
+        background:
+          x.id === selected
+            ? "var(--color-primary-soft)"
+            : "var(--color-surface)",
         boxShadow:
           x.id === selected
             ? "0 0 0 3px rgba(194, 65, 45, 0.16)"
@@ -61,7 +72,7 @@ export function JourneyEditor({ workflow: w }: { workflow: Journey }) {
       data: {
         label: (
           <>
-            <b className="text-[#1c1917] block">{x.type}</b>
+            <b className="text-[var(--color-ink)] block">{x.type}</b>
             {x.value && (
               <p className="text-[11px] mt-1 mono">{x.value.slice(0, 30)}</p>
             )}
@@ -148,6 +159,9 @@ export function JourneyEditor({ workflow: w }: { workflow: Journey }) {
           onChange={(e) => setName(e.target.value)}
         />
         <div className="row">
+          {isDirty && (
+            <span className="badge badge-ochre">Unsaved changes</span>
+          )}
           <Button variant="outline" onClick={() => store(false)}>
             {w.active ? "Deactivate" : "Save draft"}
           </Button>
@@ -196,7 +210,7 @@ export function JourneyEditor({ workflow: w }: { workflow: Journey }) {
           </select>
         </div>
 
-        <div className="h-[490px] bg-[#f6f1e9] rounded-xl border border-[#e3dbd0] overflow-hidden">
+        <div className="h-[490px] bg-[var(--surface-warm)] rounded-xl border border-[var(--color-border)] overflow-hidden">
           <ReactFlow
             fitView
             onInit={setFlowInstance}
@@ -262,7 +276,7 @@ export function JourneyEditor({ workflow: w }: { workflow: Journey }) {
           >
             <Controls />
             <MiniMap pannable zoomable />
-            <Background color="#cdc3b5" gap={18} />
+            <Background color="var(--input-border)" gap={18} />
           </ReactFlow>
         </div>
 
@@ -427,7 +441,7 @@ export function JourneyEditor({ workflow: w }: { workflow: Journey }) {
             .filter((e) => e.workflow === w.id)
             .map((e) => (
               <div
-                className="surface-warm p-3.5 text-xs mono text-[#1c1917]"
+                className="surface-warm p-3.5 text-xs mono text-[var(--color-ink)]"
                 key={e.id}
               >
                 v{e.version} · {peopleById.get(e.customer)?.name} ·{" "}

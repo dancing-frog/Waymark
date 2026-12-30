@@ -20,6 +20,7 @@ import { useWorkspace } from "./context";
 import { Panel, Action, Table } from "./ui/common";
 import { Button } from "./ui/button";
 import { ConfirmDialog } from "./ui/dialog";
+import { useUnsavedGuard } from "./ui/use-unsaved-guard";
 
 const DATE_FIELDS = new Set([
   "Abandoned cart date",
@@ -155,9 +156,9 @@ export function Rules({ rule, set }: { rule: Rule; set: (r: Rule) => void }) {
   }
 
   return (
-    <div className="stack flex-1 border-l-2 border-[#d99a89] bg-[#faf6f0] rounded-r-xl p-3.5">
+    <div className="stack flex-1 border-l-2 border-[var(--surface-accent-border)] bg-[var(--metric-bg)] rounded-r-xl p-3.5">
       <div className="row">
-        <span className="text-xs font-semibold uppercase tracking-wider text-[#6b6258]">
+        <span className="text-xs font-semibold uppercase tracking-wider text-[var(--color-muted)]">
           Match
         </span>
         <select
@@ -184,7 +185,7 @@ export function Rules({ rule, set }: { rule: Rule; set: (r: Rule) => void }) {
           />
           {rule.rules.length > 1 && (
             <button
-              className="header-icon-btn text-[#b42318]"
+              className="header-icon-btn text-[var(--color-danger)]"
               aria-label="Remove condition"
               onClick={() =>
                 set({ ...rule, rules: rule.rules.filter((_, j) => j !== i) })
@@ -244,7 +245,7 @@ export function Preview({
           </div>
           <div className="metric-cell">
             <span>Reachable</span>
-            <b className="text-[#2f6b4f]">{eligible.length} eligible</b>
+            <b className="text-[var(--color-olive)]">{eligible.length} eligible</b>
           </div>
           <div className="metric-cell">
             <span>Policy exclusions</span>
@@ -282,7 +283,17 @@ export function Segments({ id }: { id?: string }) {
     [name, setName] = useState(s?.name ?? ""),
     [rule, setRule] = useState(grouped(s?.rule ?? emptyRule())),
     [channel, setChannel] = useState<Channel>("WhatsApp"),
-    [deleteTarget, setDeleteTarget] = useState<Segment | null>(null);
+    [deleteTarget, setDeleteTarget] = useState<Segment | null>(null),
+    [initialSnapshot] = useState(() =>
+      JSON.stringify({
+        name: s?.name ?? "",
+        rule: grouped(s?.rule ?? emptyRule()),
+      }),
+    );
+
+  const isDirty =
+    Boolean(id) && JSON.stringify({ name, rule }) !== initialSnapshot;
+  useUnsavedGuard(isDirty);
 
   const matchCounts = useMemo(() => {
     if (id) return new Map<string, number>();
@@ -348,7 +359,7 @@ export function Segments({ id }: { id?: string }) {
                     Duplicate
                   </button>
                   <button
-                    className="link text-xs !text-[#b42318]"
+                    className="link text-xs !text-[var(--color-danger)]"
                     onClick={() => setDeleteTarget(seg)}
                   >
                     Delete
@@ -381,7 +392,10 @@ export function Segments({ id }: { id?: string }) {
 
   return (
     <>
-      <h1>{s ? "Edit" : "New"} segment</h1>
+      <div className="row between">
+        <h1>{s ? "Edit" : "New"} segment</h1>
+        {isDirty && <span className="badge badge-ochre">Unsaved changes</span>}
+      </div>
       <Panel>
         <div className="stack">
           <label>

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { experiment, outcomes, pct } from "@/lib/experiments";
 import { useWorkspace } from "./context";
 import { Panel, Action, Table } from "./ui/common";
+import { InfoTooltip } from "./ui/tooltip";
 import { Clock } from "./clock";
 
 function statusTone(status: string) {
@@ -30,28 +31,34 @@ function IntervalBar({
   const tone =
     lower > 0 ? "#2f6b4f" : upper < 0 ? "#b42318" : "#b47412";
 
+  const label = `95% CI: ${pct(lower)} to ${pct(upper)} (point: ${pct(lift)})`;
+
   return (
-    <div
-      className="relative h-4 w-28 rounded bg-[#efe9df]"
-      title={`95% CI: ${pct(lower)} to ${pct(upper)} (point: ${pct(lift)})`}
-    >
+    <InfoTooltip content={label}>
       <div
-        className="absolute top-0 bottom-0 w-px bg-[#8c8277]"
-        style={{ left: "50%" }}
-      />
-      <div
-        className="absolute top-1.5 h-1 rounded-full"
-        style={{
-          left: `${left}%`,
-          width: `${Math.max(2, right - left)}%`,
-          backgroundColor: tone,
-        }}
-      />
-      <div
-        className="absolute top-1 size-2 -translate-x-1/2 rounded-full"
-        style={{ left: `${point}%`, backgroundColor: tone }}
-      />
-    </div>
+        tabIndex={0}
+        role="img"
+        aria-label={label}
+        className="relative h-4 w-28 rounded bg-[var(--stepper-bg)] cursor-help focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
+      >
+        <div
+          className="absolute top-0 bottom-0 w-px bg-[var(--color-muted)] opacity-60"
+          style={{ left: "50%" }}
+        />
+        <div
+          className="absolute top-1.5 h-1 rounded-full"
+          style={{
+            left: `${left}%`,
+            width: `${Math.max(2, right - left)}%`,
+            backgroundColor: tone,
+          }}
+        />
+        <div
+          className="absolute top-1 size-2 -translate-x-1/2 rounded-full"
+          style={{ left: `${point}%`, backgroundColor: tone }}
+        />
+      </div>
+    </InfoTooltip>
   );
 }
 
@@ -148,22 +155,27 @@ export function Experiments({ id }: { id?: string }) {
               {100 - c.control - c.split}% B
             </span>
             {srm && (
-              <span
-                className={
-                  srm.mismatch
-                    ? "badge badge-danger mono"
-                    : "badge badge-olive mono"
-                }
-                title={`Observed split: ${srm.actual.map((v) => v.toFixed(1) + "%").join(" / ")} · chi² = ${srm.chiSquare.toFixed(2)}, p = ${srm.pValue.toFixed(3)}`}
+              <InfoTooltip
+                content={`Observed split: ${srm.actual.map((v) => v.toFixed(1) + "%").join(" / ")} · chi² = ${srm.chiSquare.toFixed(2)}, p = ${srm.pValue.toFixed(3)}`}
               >
-                {srm.mismatch
-                  ? `SRM warning (p=${srm.pValue.toFixed(3)})`
-                  : `SRM OK (p=${srm.pValue.toFixed(2)})`}
-              </span>
+                <span
+                  tabIndex={0}
+                  className={
+                    (srm.mismatch
+                      ? "badge badge-danger mono"
+                      : "badge badge-olive mono") +
+                    " cursor-help focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
+                  }
+                >
+                  {srm.mismatch
+                    ? `SRM warning (p=${srm.pValue.toFixed(3)})`
+                    : `SRM OK (p=${srm.pValue.toFixed(2)})`}
+                </span>
+              </InfoTooltip>
             )}
           </div>
           {srm?.mismatch && (
-            <p className="text-xs text-[#b42318] font-medium">
+            <p className="text-xs text-[var(--color-danger)] font-medium">
               Sample Ratio Mismatch detected: observed arm proportions (
               {srm.actual.map((v) => v.toFixed(1) + "%").join(" / ")}) deviate
               significantly from configured split ({srm.expected.join(" / ")}%).
@@ -171,16 +183,16 @@ export function Experiments({ id }: { id?: string }) {
           )}
           <div className="cols">
             <div className="surface-warm p-4">
-              <span className="mono text-[11px] uppercase tracking-wider text-[#6b6258] block mb-1.5">
+              <span className="mono text-[11px] uppercase tracking-wider text-[var(--color-muted)] block mb-1.5">
                 Variant A
               </span>
-              <p className="text-sm text-[#1c1917]">{c.a}</p>
+              <p className="text-sm text-[var(--color-ink)]">{c.a}</p>
             </div>
             <div className="surface-accent p-4">
-              <span className="mono text-[11px] uppercase tracking-wider text-[#9e2f1e] block mb-1.5">
+              <span className="mono text-[11px] uppercase tracking-wider text-[var(--badge-ink)] block mb-1.5">
                 Variant B
               </span>
-              <p className="text-sm text-[#1c1917]">{c.b}</p>
+              <p className="text-sm text-[var(--color-ink)]">{c.b}</p>
             </div>
           </div>
         </div>

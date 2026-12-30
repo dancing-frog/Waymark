@@ -33,12 +33,18 @@ export const metadata = {
     "Prove every message before it ships. Model lifecycle campaigns, holdout experiments, and true incremental contribution.",
 };
 
+const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("waymark:theme");if(t==="dark"||t==="light"){document.documentElement.dataset.theme=t;}else if(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches){document.documentElement.dataset.theme="dark";}}catch(e){}})();`;
+
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
     <html
       lang="en"
+      suppressHydrationWarning
       className={`${fraunces.variable} ${jakarta.variable} ${plexMono.variable}`}
     >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
       <body>
         {children}
         <Analytics />

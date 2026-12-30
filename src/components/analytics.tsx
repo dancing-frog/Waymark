@@ -1,12 +1,18 @@
 "use client";
 import { useMemo, useState } from "react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { formatInTimeZone } from "date-fns-tz";
-import { Download, Sparkles } from "lucide-react";
+import { Download, Link2, Sparkles } from "lucide-react";
 import { day, channels, objectives } from "@/lib/model";
 import { matches } from "@/lib/segments";
 import { categories } from "@/lib/customers";
 import { report } from "@/lib/analytics";
+import {
+  buildAnalyticsQuery,
+  parseAnalyticsParams,
+  type AnalyticsQueryState,
+} from "@/lib/analytics-query";
 import { pct, ratio } from "@/lib/experiments";
 import { useWorkspace } from "./context";
 import { Panel, Action, Table } from "./ui/common";
@@ -22,14 +28,37 @@ import {
 } from "./analytics/charts";
 
 export default function Analytics({ full = false }: { full?: boolean }) {
-  const { db, people, when, cash } = useWorkspace();
+  const { db, people, when, cash, notify } = useWorkspace();
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   const s = db.settings;
-  const [range, setRange] = useState("Last 30 days");
-  const [start, setStart] = useState(() =>
-    formatLocalDate(db.now - 29 * day, s.zone),
+
+  const [query, setQuery] = useState<AnalyticsQueryState>(() =>
+    parseAnalyticsParams(
+      searchParams,
+      formatLocalDate(db.now - 29 * day, s.zone),
+      formatLocalDate(db.now, s.zone),
+    ),
   );
-  const [end, setEnd] = useState(() => formatLocalDate(db.now, s.zone));
-  const [filters, setFilters] = useState<Record<string, string>>({});
+  const { range, start, end, filters } = query;
+
+  function updateQuery(next: AnalyticsQueryState) {
+    setQuery(next);
+    router.replace(buildAnalyticsQuery(pathname, next), { scroll: false });
+  }
+
+  async function copyViewLink() {
+    try {
+      const url =
+        window.location.origin + buildAnalyticsQuery(pathname, query);
+      await navigator.clipboard.writeText(url);
+      notify("View link copied");
+    } catch {
+      notify("Unable to copy view link");
+    }
+  }
+
   const { custom, from, to, valid } = resolveDateRange(
     db.now,
     s.zone,
@@ -75,20 +104,25 @@ export default function Analytics({ full = false }: { full?: boolean }) {
         </p>
       </div>
       <div className="row">
-        <Range value={range} change={setRange} />
+        <Range
+          value={range}
+          change={(nextRange) => updateQuery({ ...query, range: nextRange })}
+        />
         {custom && (
           <>
             <input
               aria-label="From"
               type="date"
               value={start}
-              onChange={(e) => setStart(e.target.value)}
+              onChange={(e) =>
+                updateQuery({ ...query, start: e.target.value })
+              }
             />
             <input
               aria-label="To"
               type="date"
               value={end}
-              onChange={(e) => setEnd(e.target.value)}
+              onChange={(e) => updateQuery({ ...query, end: e.target.value })}
             />
           </>
         )}
@@ -171,7 +205,10 @@ export default function Analytics({ full = false }: { full?: boolean }) {
                   className="max-w-48"
                   value={filters[k] ?? ""}
                   onChange={(e) =>
-                    setFilters({ ...filters, [k]: e.target.value })
+                    updateQuery({
+                      ...query,
+                      filters: { ...filters, [k]: e.target.value },
+                    })
                   }
                 >
                   <option value="">All</option>
@@ -188,10 +225,17 @@ export default function Analytics({ full = false }: { full?: boolean }) {
               </label>
             ))}
             {hasActiveFilters && (
-              <Button variant="ghost" onClick={() => setFilters({})}>
+              <Button
+                variant="ghost"
+                onClick={() => updateQuery({ ...query, filters: {} })}
+              >
                 Clear filters
               </Button>
             )}
+            <Button variant="outline" onClick={copyViewLink}>
+              <Link2 />
+              Copy link
+            </Button>
             <Button
               variant="outline"
               disabled={!comparison.length}

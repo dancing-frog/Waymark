@@ -7,7 +7,20 @@ import { categories, strategies, type Profile } from "@/lib/customers";
 import { channels, find } from "@/lib/model";
 import { Panel, Select, Table, Action } from "./ui/common";
 import { Button } from "./ui/button";
+import { InfoTooltip } from "./ui/tooltip";
 import { useWorkspace } from "./context";
+
+const RFM_STAGE_RULES = [
+  "R, F and M are all at least 4.",
+  "R ≥ 3 and F ≥ 4, outside Champions.",
+  "R ≥ 3 and F = 3.",
+  "R = 5 and F ≤ 2.",
+  "R is 3 or 4 and F ≤ 2.",
+  "R = 2 and F ≥ 3.",
+  "R = 2 and F ≤ 2.",
+  "R = 1 with a previous purchase.",
+  "No completed orders.",
+] as const;
 
 function customerStatusBadge(c: Profile) {
   if (c.suppressed)
@@ -146,13 +159,20 @@ export function Customers({ id }: { id?: string }) {
         />
       </Panel>
       <Panel title="RFM analysis">
-        <p
-          className="mb-4 text-xs"
-          title={`Gain a recency point for each cutoff met or beaten in days: ${db.settings.thresholds[0].join(", ")}. Gain frequency and monetary points for reaching ${db.settings.thresholds[1].join(", ")} purchases and ${db.settings.thresholds[2].join(", ")} ${db.settings.currency} respectively.`}
-        >
+        <p className="mb-4 text-xs">
           Recency in days, purchase frequency and net spend over{" "}
-          {db.settings.rfm} days. Scores range from 1 to 5. Movement compares
-          membership with 30 days ago.
+          {db.settings.rfm} days.{" "}
+          <InfoTooltip
+            content={`Gain a recency point for each cutoff met or beaten in days: ${db.settings.thresholds[0].join(", ")}. Gain frequency and monetary points for reaching ${db.settings.thresholds[1].join(", ")} purchases and ${db.settings.thresholds[2].join(", ")} ${db.settings.currency} respectively.`}
+          >
+            <span
+              tabIndex={0}
+              className="underline decoration-dotted underline-offset-4 cursor-help focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] rounded-sm"
+            >
+              Scores range from 1 to 5.
+            </span>
+          </InfoTooltip>{" "}
+          Movement compares membership with 30 days ago.
         </p>
         <Table
           items={rfmRows}
@@ -167,24 +187,14 @@ export function Customers({ id }: { id?: string }) {
           }}
           columns={{
             Stage: (r) => (
-              <span
-                className="underline decoration-dotted underline-offset-4"
-                title={
-                  [
-                    "R, F and M are all at least 4.",
-                    "R ≥ 3 and F ≥ 4, outside Champions.",
-                    "R ≥ 3 and F = 3.",
-                    "R = 5 and F ≤ 2.",
-                    "R is 3 or 4 and F ≤ 2.",
-                    "R = 2 and F ≥ 3.",
-                    "R = 2 and F ≤ 2.",
-                    "R = 1 with a previous purchase.",
-                    "No completed orders.",
-                  ][r.i]
-                }
-              >
-                {r.name}
-              </span>
+              <InfoTooltip content={RFM_STAGE_RULES[r.i]}>
+                <span
+                  tabIndex={0}
+                  className="underline decoration-dotted underline-offset-4 cursor-help focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] rounded-sm"
+                >
+                  {r.name}
+                </span>
+              </InfoTooltip>
             ),
             Customers: (r) => r.count,
             Movement: (r) => r.movement,
@@ -296,7 +306,9 @@ function Customer({ c }: { c: Profile }) {
               {db.settings.rfm} days
             </p>
             <div className="stack !gap-2">
-              <span className="text-xs font-semibold text-[#524b44]">Tags</span>
+              <span className="text-xs font-semibold text-[var(--color-muted)]">
+                Tags
+              </span>
               <div className="row !gap-1.5">
                 {c.tags.map((tag) => (
                   <span key={tag} className="badge badge-neutral !gap-1.5">
@@ -304,7 +316,7 @@ function Customer({ c }: { c: Profile }) {
                     <button
                       type="button"
                       aria-label={`Remove tag ${tag}`}
-                      className="hover:text-[#b42318]"
+                      className="hover:text-[var(--color-danger)]"
                       onClick={() =>
                         updateCustomer({
                           tags: c.tags.filter((existing) => existing !== tag),

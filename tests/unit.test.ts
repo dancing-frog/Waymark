@@ -22,6 +22,16 @@ import {
 import { generate } from "../src/lib/ai";
 import { parseSnapshot } from "../src/lib/storage";
 import { autoLayoutSteps } from "../src/components/journeys/layout";
+import {
+  SCENARIO_PRESETS,
+  applyScenarioPreset,
+  type ScenarioId,
+} from "../src/lib/scenarios";
+import {
+  DEFAULT_DATE_RANGE,
+  buildAnalyticsQuery,
+  parseAnalyticsParams,
+} from "../src/lib/analytics-query";
 const db = seed(),
   people = profiles(db),
   p = people.find((c) => c.open && !exclusion(db, c, "WhatsApp"))!,
@@ -844,5 +854,84 @@ describe("phase 3 api, security, layout, and snapshot helpers", () => {
 
     expect(parseSnapshot(db).workspace).toBe(db.workspace);
     expect(() => parseSnapshot({ invalid: true })).toThrow();
+  });
+});
+
+describe("phase 5 scenario presets and analytics query sync", () => {
+  it("applies every What-If scenario preset cleanly while preserving workspace identity", () => {
+    const base = {
+      ...db.settings,
+      name: "Atelier North",
+      brand: "Atelier North Goods",
+      currency: "EUR" as const,
+      zone: "Europe/Berlin",
+      allow: ["WhatsApp", "Email"] as typeof db.settings.allow,
+    };
+
+    for (const preset of SCENARIO_PRESETS) {
+      const updated = applyScenarioPreset(base, preset.id);
+      expect(updated.name).toBe("Atelier North");
+      expect(updated.brand).toBe("Atelier North Goods");
+      expect(updated.currency).toBe("EUR");
+      expect(updated.zone).toBe("Europe/Berlin");
+      expect(updated.allow).toEqual(["WhatsApp", "Email"]);
+      expect(updated.thresholds).toEqual(base.thresholds);
+    }
+
+    const fatigue = applyScenarioPreset(base, "high-fatigue");
+    expect(fatigue.cap).toBe(2);
+    expect(fatigue.unsubscribe).toBe(3.2);
+
+    const tight = applyScenarioPreset(base, "tight-margin");
+    expect(tight.cogs).toBe(72);
+    expect(tight.cost.WhatsApp).toBe(120);
+    expect(base.cost.WhatsApp).not.toBe(120);
+
+    expect(() =>
+      applyScenarioPreset(base, "nonexistent" as ScenarioId),
+    ).toThrow("Unknown scenario preset");
+  });
+
+  it("parses, sanitizes, and round-trips Analytics URL query parameters", () => {
+    const defaults = parseAnalyticsParams(
+      new URLSearchParams("range=Invalid&from=bad-date&unknown=foo"),
+      "2026-04-01",
+      "2026-04-30",
+    );
+    expect(defaults).toEqual({
+      range: DEFAULT_DATE_RANGE,
+      start: "2026-04-01",
+      end: "2026-04-30",
+      filters: {},
+    });
+    expect(buildAnalyticsQuery("/dashboard/analytics", defaults)).toBe(
+      "/dashboard/analytics",
+    );
+
+    const customUrl = buildAnalyticsQuery("/dashboard/analytics", {
+      range: "Custom range",
+      start: "2026-05-01",
+      end: "2026-05-14",
+      filters: {
+        channel: "WhatsApp",
+        variant: "B",
+        campaign: "",
+      },
+    });
+    expect(customUrl).toBe(
+      "/dashboard/analytics?range=Custom+range&from=2026-05-01&to=2026-05-14&channel=WhatsApp&variant=B",
+    );
+
+    const parsed = parseAnalyticsParams(
+      new URLSearchParams(customUrl.split("?")[1]),
+      "2026-04-01",
+      "2026-04-30",
+    );
+    expect(parsed).toEqual({
+      range: "Custom range",
+      start: "2026-05-01",
+      end: "2026-05-14",
+      filters: { channel: "WhatsApp", variant: "B" },
+    });
   });
 });

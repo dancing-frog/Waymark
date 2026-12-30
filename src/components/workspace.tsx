@@ -6,7 +6,7 @@ import dynamic from "next/dynamic";
 const Analytics = dynamic(() => import("./analytics"), {
   ssr: false,
   loading: () => (
-    <div className="h-72 bg-[#eae3d8] animate-pulse rounded-2xl" />
+    <div className="h-72 bg-[var(--color-surface-subtle)] animate-pulse rounded-2xl" />
   ),
 });
 const Journeys = dynamic(() => import("./journeys"), { ssr: false });
@@ -26,6 +26,7 @@ import { Context } from "./context";
 import { Shell, nav } from "./shell";
 import { Customers } from "./customers";
 import { Action } from "./ui/common";
+import { TooltipProvider } from "./ui/tooltip";
 
 const TOAST_DURATION_MS = 4000;
 
@@ -105,8 +106,8 @@ export function Workspace({
     return (
       <div className="stack max-w-5xl mx-auto my-12 px-6 animate-pulse">
         <h2>Loading Waymark workspace…</h2>
-        <div className="h-32 bg-[#e8e0d4] rounded-2xl" />
-        <div className="h-96 bg-[#efe8dd] rounded-2xl" />
+        <div className="h-32 bg-[var(--color-surface-subtle)] rounded-2xl" />
+        <div className="h-96 bg-[var(--surface-warm)] rounded-2xl" />
       </div>
     );
 
@@ -275,58 +276,60 @@ function LoadedWorkspace({
     (db.reminders?.length ?? 0) > 0;
 
   return (
-    <Context.Provider value={contextValue}>
-      <Shell
-        name={db.settings.name}
-        path={page}
-        profile={demo ? "Demo user" : role}
-        links={links}
-        hasAlert={hasAlert}
-        notice={
-          <div className="stack">
-            <div className="surface-warm p-3.5 row between">
-              <span className="font-medium text-[#1c1917]">
-                {pendingJobsCount} pending jobs
-              </span>
-              <span className="badge badge-neutral">
-                {failedJobsCount} failed
-              </span>
-            </div>
-            {db.reminders?.map((r) => (
-              <div
-                key={r.id}
-                className="row between surface-warm px-3.5 py-2.5 text-sm"
-              >
-                <span>
-                  <b>{peopleById.get(r.customer)?.name}</b>: {r.text}
+    <TooltipProvider>
+      <Context.Provider value={contextValue}>
+        <Shell
+          name={db.settings.name}
+          path={page}
+          profile={demo ? "Demo user" : role}
+          links={links}
+          hasAlert={hasAlert}
+          notice={
+            <div className="stack">
+              <div className="surface-warm p-3.5 row between">
+                <span className="font-medium text-[var(--color-ink)]">
+                  {pendingJobsCount} pending jobs
                 </span>
-                <button
-                  className="link text-xs"
-                  onClick={() => save("dismissReminder", r.id)}
-                >
-                  Done
-                </button>
+                <span className="badge badge-neutral">
+                  {failedJobsCount} failed
+                </span>
               </div>
-            ))}
-            <p className="mono text-xs">
-              Simulation clock: {when(db.now, true)}
-            </p>
-          </div>
-        }
-      >
-        <div key={pathname} className="stack">
-          {children}
-        </div>
-      </Shell>
-      {toast && (
-        <div
-          role="status"
-          className="fixed z-50 bottom-6 right-6 bg-[#161412] text-[#faf6f0] border border-[#352f29] px-4 py-3 rounded-xl shadow-xl max-w-[90vw] text-sm font-medium"
+              {db.reminders?.map((r) => (
+                <div
+                  key={r.id}
+                  className="row between surface-warm px-3.5 py-2.5 text-sm"
+                >
+                  <span>
+                    <b>{peopleById.get(r.customer)?.name}</b>: {r.text}
+                  </span>
+                  <button
+                    className="link text-xs"
+                    onClick={() => save("dismissReminder", r.id)}
+                  >
+                    Done
+                  </button>
+                </div>
+              ))}
+              <p className="mono text-xs">
+                Simulation clock: {when(db.now, true)}
+              </p>
+            </div>
+          }
         >
-          {toast}
-        </div>
-      )}
-    </Context.Provider>
+          <div key={pathname} className="stack">
+            {children}
+          </div>
+        </Shell>
+        {toast && (
+          <div
+            role="status"
+            className="fixed z-50 bottom-6 right-6 bg-[#161412] text-[#faf6f0] border border-[#352f29] px-4 py-3 rounded-xl shadow-xl max-w-[90vw] text-sm font-medium"
+          >
+            {toast}
+          </div>
+        )}
+      </Context.Provider>
+    </TooltipProvider>
   );
 }
 

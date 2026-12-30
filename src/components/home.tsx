@@ -21,6 +21,7 @@ import { Sidebar, Range, Create } from "@/components/shell";
 import { Stats } from "@/components/stats";
 import { tourStats } from "@/lib/preview";
 import { Button } from "@/components/ui/button";
+import { ThemeToggle } from "@/components/theme";
 
 const MS_PER_DAY = 86_400_000;
 
@@ -222,9 +223,10 @@ export default function Home({ samples }: { samples: Sample[] }) {
             ))}
           </nav>
           <div className="row">
+            <ThemeToggle />
             <Link
               href="/login"
-              className="desktop text-sm font-semibold text-[#575049] hover:text-[#1c1917]"
+              className="desktop text-sm font-semibold text-[var(--color-muted)] hover:text-[var(--color-ink)]"
             >
               Sign in
             </Link>
@@ -381,10 +383,12 @@ export default function Home({ samples }: { samples: Sample[] }) {
               }
             >
               <div className="surface-accent p-5 mb-4">
-                <span className="mono text-[11px] uppercase tracking-wider text-[#9e2f1e] block mb-2">
+                <span className="mono text-[11px] uppercase tracking-wider text-[var(--badge-ink)] block mb-2">
                   Preview · Variant {variant.toUpperCase()}
                 </span>
-                <p className="text-[#1c1917] font-medium">{sample[variant]}</p>
+                <p className="text-[var(--color-ink)] font-medium">
+                  {sample[variant]}
+                </p>
               </div>
               <Link
                 className="link"

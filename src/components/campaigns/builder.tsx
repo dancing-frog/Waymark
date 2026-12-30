@@ -18,6 +18,7 @@ import { useWorkspace } from "../context";
 import { Panel, Select, Action } from "../ui/common";
 import { Button } from "../ui/button";
 import { ConfirmDialog, PromptDialog } from "../ui/dialog";
+import { useUnsavedGuard } from "../ui/use-unsaved-guard";
 import { Body, Message } from "../templates";
 import { Rules, Preview, grouped } from "../segments";
 
@@ -70,7 +71,11 @@ export function Builder({ initial }: { initial?: Draft }) {
     [showSegmentPrompt, setShowSegmentPrompt] = useState(false),
     [showCancelDialog, setShowCancelDialog] = useState(false),
     [showDeleteDialog, setShowDeleteDialog] = useState(false),
-    [showLaunchDialog, setShowLaunchDialog] = useState(false);
+    [showLaunchDialog, setShowLaunchDialog] = useState(false),
+    [initialSnapshot] = useState(() => JSON.stringify(d));
+
+  const isDirty = JSON.stringify(d) !== initialSnapshot;
+  useUnsavedGuard(isDirty);
 
   const audiencePreview = useMemo(
     () => audience(db, people, d.rule, d.channel, d),
@@ -156,6 +161,9 @@ export function Builder({ initial }: { initial?: Draft }) {
           </p>
         </div>
         <div className="row">
+          {isDirty && (
+            <span className="badge badge-ochre">Unsaved changes</span>
+          )}
           {initial && isExistingDraft && (
             <>
               <Button
@@ -390,7 +398,7 @@ export function Builder({ initial }: { initial?: Draft }) {
                   </div>
                   <div className="surface-warm p-4 stack !gap-3">
                     <div className="row between">
-                      <b className="text-xs uppercase tracking-wider mono text-[#5c534b]">
+                      <b className="text-xs uppercase tracking-wider mono text-[var(--color-muted)]">
                         Pre-launch power & sample size planner
                       </b>
                       <span className="badge badge-neutral mono">
@@ -420,7 +428,7 @@ export function Builder({ initial }: { initial?: Draft }) {
                     {power.warnings.map((warning) => (
                       <p
                         key={warning}
-                        className="text-xs text-[#8f5807] font-medium"
+                        className="text-xs text-[var(--badge-ochre-ink)] font-medium"
                       >
                         {warning}
                       </p>

@@ -1,16 +1,37 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { Download, Upload } from "lucide-react";
+import { Download, SlidersHorizontal, Upload } from "lucide-react";
 import { channels, type Settings as Options, type Store } from "@/lib/model";
 import { parseSnapshot } from "@/lib/storage";
+import {
+  SCENARIO_PRESETS,
+  applyScenarioPreset,
+  type ScenarioPreset,
+} from "@/lib/scenarios";
 import { tones, languages } from "@/lib/templates";
 import { authClient } from "@/lib/auth-client";
 import { useWorkspace } from "./context";
 import { Panel, Action, Select } from "./ui/common";
 import { Button } from "./ui/button";
 import { ConfirmDialog } from "./ui/dialog";
+import { useUnsavedGuard } from "./ui/use-unsaved-guard";
 import { Clock } from "./clock";
+
+function presetMatchesSettings(
+  current: Options,
+  preset: ScenarioPreset,
+): boolean {
+  return (Object.entries(preset.patch) as [keyof Options, unknown][]).every(
+    ([key, value]) => {
+      if (key === "cost" && value && typeof value === "object") {
+        const target = value as Record<string, number>;
+        return channels.every((ch) => current.cost[ch] === target[ch]);
+      }
+      return current[key] === value;
+    },
+  );
+}
 
 export function Settings() {
   const { db } = useWorkspace();
@@ -27,6 +48,9 @@ function SettingsForm() {
     [memberships, setMemberships] = useState<
       { workspace: string; name: string }[]
     >([]);
+
+  const isDirty = JSON.stringify(s) !== JSON.stringify(db.settings);
+  useUnsavedGuard(isDirty);
 
   function exportWorkspace() {
     const url = URL.createObjectURL(
@@ -95,7 +119,10 @@ function SettingsForm() {
             assumptions
           </p>
         </div>
-        <span className="badge mono">{role}</span>
+        <div className="row">
+          {isDirty && <span className="badge badge-ochre">Unsaved changes</span>}
+          <span className="badge mono">{role}</span>
+        </div>
       </div>
 
       <Panel title="Workspace & providers">
@@ -201,7 +228,7 @@ function SettingsForm() {
           Require owner or administrator approval
         </label>
         <div className="row mt-4">
-          <span className="text-xs font-semibold text-[#665e55]">
+          <span className="text-xs font-semibold text-[var(--color-muted)]">
             Allowed with consent:
           </span>
           {channels.map((ch) => (
@@ -221,6 +248,52 @@ function SettingsForm() {
               {ch}
             </label>
           ))}
+        </div>
+      </Panel>
+
+      <Panel
+        title={
+          <span className="row">
+            <SlidersHorizontal className="text-[var(--color-primary)]" />
+            What-If scenario presets
+          </span>
+        }
+      >
+        <p className="mb-4 text-xs">
+          Load a curated set of engagement, margin, and fatigue assumptions to
+          stress-test campaign ROI. Presets stage locally until you click Save
+          settings.
+        </p>
+        <div className="grid gap-3 md:grid-cols-2">
+          {SCENARIO_PRESETS.map((preset) => {
+            const active = presetMatchesSettings(s, preset);
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                className={
+                  "surface-warm p-4 text-left transition cursor-pointer hover:border-[var(--color-primary)]" +
+                  (active ? " !border-[var(--color-primary)]" : "")
+                }
+                onClick={() => {
+                  setSettings((current) =>
+                    applyScenarioPreset(current, preset.id),
+                  );
+                  notify(
+                    `Loaded "${preset.name}" — click Save settings to apply`,
+                  );
+                }}
+              >
+                <div className="row between mb-1.5">
+                  <b className="text-sm text-[var(--color-ink)]">
+                    {preset.name}
+                  </b>
+                  {active && <span className="badge badge-olive">Active</span>}
+                </div>
+                <p className="text-xs leading-relaxed">{preset.summary}</p>
+              </button>
+            );
+          })}
         </div>
       </Panel>
 
@@ -263,7 +336,7 @@ function SettingsForm() {
           {field("rfm", "Analysis window (days)")}
           {s.thresholds.map((t, i) => (
             <div key={i} className="surface-warm p-3.5">
-              <span className="text-xs font-semibold text-[#524b44]">
+              <span className="text-xs font-semibold text-[var(--color-muted)]">
                 {
                   [
                     "Recency (days)",
@@ -293,13 +366,21 @@ function SettingsForm() {
         </div>
       </Panel>
 
-      <div>
+      <div className="row">
         <Button
           disabled={!["OWNER", "ADMIN"].includes(role)}
           onClick={() => save("settings", s, "Settings saved")}
         >
           Save settings
         </Button>
+        {isDirty && (
+          <>
+            <Button variant="ghost" onClick={() => setSettings(db.settings)}>
+              Discard changes
+            </Button>
+            <span className="badge badge-ochre">Unsaved changes</span>
+          </>
+        )}
       </div>
 
       <Clock />
@@ -334,7 +415,10 @@ function SettingsForm() {
               </div>
             </div>
           </Panel>
-          <Panel title="Danger zone" className="border-[#f2c8c3] bg-[#fffaf9]">
+          <Panel
+            title="Danger zone"
+            className="border-[var(--badge-danger-border)] bg-[var(--badge-danger-bg)]"
+          >
             <div className="row between">
               <p className="text-xs">
                 Restore the seeded Loom & Kiln fixtures and discard all local

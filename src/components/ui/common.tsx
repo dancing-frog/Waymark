@@ -187,7 +187,7 @@ export function Table<T>({
     <>
       {search && (
         <div className="search mb-4">
-          <Search className="text-[#8c8277]" />
+          <Search className="text-[var(--color-muted)]" />
           <input
             aria-label="Search table"
             placeholder="Filter records…"
@@ -199,7 +199,7 @@ export function Table<T>({
           />
         </div>
       )}
-      <div className="overflow-auto rounded-xl border border-[#ece5db]">
+      <div className="overflow-auto rounded-xl border border-[var(--border-subtle)]">
         <table>
           <thead>
             <tr>
@@ -225,8 +225,8 @@ export function Table<T>({
                     {isSortable ? (
                       <button
                         className={
-                          "inline-flex items-center gap-1.5 uppercase tracking-wider hover:text-[#1c1917]" +
-                          (isActive ? " text-[#c2412d]" : "")
+                          "inline-flex items-center gap-1.5 uppercase tracking-wider hover:text-[var(--color-ink)]" +
+                          (isActive ? " text-[var(--color-primary)]" : "")
                         }
                         onClick={() => {
                           setDescending(isActive && !descending);
